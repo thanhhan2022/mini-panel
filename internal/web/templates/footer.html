@@ -1,8 +1,13 @@
-{{define "footer"}}<footer class="border-border text-muted-foreground mt-auto border-t text-xs">
-  <div class="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-x-6 gap-y-1 px-4 py-4 sm:px-6 lg:px-8">
+{{define "footer"}}<footer class="app-footer">
+  <div class="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-x-6 gap-y-1 px-4 py-3 sm:px-6 lg:px-8">
     <p class="flex flex-wrap gap-x-4 gap-y-1">
-      {{with .Foot}}{{if .OS}}<span>{{.OS}}</span>{{end}}{{if .CPU}}<span>{{T "foot.cpu" .CPU}}</span>{{end}}{{if .RAM}}<span>{{T "foot.ram" .RAM}}</span>{{end}}{{end}}
+      {{with .Foot}}{{if .OS}}<span class="footer-os inline-flex min-w-0 items-center gap-1.5">{{with .OSLogo}}<img class="size-4 shrink-0" src="{{asset .}}" alt="" width="16" height="16">{{end}}{{.OS}}</span>{{end}}{{if .CPU}}<span>{{T "foot.cpu" .CPU}}</span>{{end}}{{if .RAM}}<span>{{T "foot.ram" .RAM}}</span>{{end}}{{end}}
     </p>
-    <p>{{with .Foot}}&copy; {{.Year}} by <a href="https://mpanel.biz" target="_blank" rel="noopener noreferrer">{{T "app.name"}}</a> v{{.Version}}{{end}}</p>
+    <p class="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {{with .Foot}}<span>&copy; {{.Year}} <a href="https://mpanel.biz" target="_blank" rel="noopener noreferrer">{{T "app.name"}}</a> v{{.Version}}</span>{{end}}
+      {{if .User}}
+      <a class="link" href="https://github.com/marixdev/mini-panel" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="link inline-flex items-center gap-1" href="https://ko-fi.com/marixdev" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8h14v5a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5V8Zm14 0h2a2 2 0 1 1 0 4h-2M3 21h18"/></svg>{{T "user.support"}}</a>{{end}}
+    </p>
   </div>
 </footer>{{end}}

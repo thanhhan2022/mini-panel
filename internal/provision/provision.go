@@ -4,6 +4,7 @@ package provision
 import (
 	"fmt"
 
+	"mpn/internal/background"
 	"mpn/internal/distro"
 	"mpn/internal/installer"
 	"mpn/internal/safedir"
@@ -14,10 +15,11 @@ import (
 )
 
 type Options struct {
-	Profile   tune.Profile
-	TLS       bool
-	CertDir   string // default /etc/mpn/certs/<name>
-	NodeMemMB int    // MemoryMax for node apps, 0 for no cap
+	RecoverKind bool // restoring a previous configuration after a failed kind change
+	Profile     tune.Profile
+	TLS         bool
+	CertDir     string // default /etc/mpn/certs/<name>
+	NodeMemMB   int    // MemoryMax for node apps, 0 for no cap
 }
 
 // LogDir holds a site's nginx logs. It belongs to root and not to the site user: nginx's master process (root) opens
@@ -90,6 +92,20 @@ func CertDir(name string) string { return "/etc/mpn/certs/" + name }
 // VhostPlan writes the nginx configuration of a site again, with HTTPS if the site has it, and reloads nginx. A change of the
 // domain or of its redirects touches nothing else: not the account, the PHP pool or the service.
 func VhostPlan(s site.Site, certDir string) (installer.Plan, error) {
+	var prefix installer.Plan
+	if s.Apache() {
+		step, e := apacheStep(s)
+		if e != nil {
+			return nil, e
+		}
+		prefix = append(prefix, step)
+	}
+	plan, err := NginxVhostPlan(s, certDir)
+	return append(prefix, plan...), err
+}
+
+// NginxVhostPlan updates routing without restarting the site's application.
+func NginxVhostPlan(s site.Site, certDir string) (installer.Plan, error) {
 	if certDir == "" {
 		certDir = CertDir(s.Name)
 	}
@@ -143,13 +159,38 @@ func RemovePlan(s site.Site, purge bool) (installer.Plan, error) {
 		installer.Run("nginx", "-t"),
 		installer.ReloadNginx(),
 	}}}
+	if s.Kind == site.Static {
+		const cleanup = `name="$1"; unit="mpn-deploy-$name.service"; state="/var/lib/mpn-deploy/$name"
+if [ -f "/etc/systemd/system/$unit" ]; then
+    systemctl disable --now "$unit" || exit
+    rm -f "/etc/systemd/system/$unit" || exit
+    systemctl daemon-reload || exit
+fi
+rm -rf -- "/etc/mpn/deploy-nginx/$name" || exit
+if [ -d "$state" ]; then
+    rm -f -- "$state/deploy-token.sha256" || exit
+    if [ "$2" = true ]; then rm -rf -- "$state"; else
+        retired=$(mktemp -d "/var/lib/mpn-deploy/.retired-$name.XXXXXX") || exit
+        mv -- "$state" "$retired/build-state"
+    fi
+fi`
+		plan = append(plan, installer.Step{Name: "Retire static deployment", Actions: []installer.Action{
+			installer.Run("sh", "-c", cleanup, "mpn-deploy-retire", s.Name, fmt.Sprint(purge)),
+		}})
+	}
+	if s.Apache() {
+		plan = append(plan, apacheRemove(s))
+	}
+
 	// The scheduled jobs of the site stop with it; the rows in the database go when the site is deleted from the database.
 	plan[0].Actions = append([]installer.Action{installer.Run("rm", "-f", "/etc/cron.d/mpn-"+s.Name)}, plan[0].Actions...)
+	// The background services stop with the site too: every unit of the site is disabled, stopped and deleted.
+	plan[0].Actions = append([]installer.Action{installer.Run("sh", "-c", background.RemoveScript(s.Name))}, plan[0].Actions...)
 	switch s.Kind {
 	case site.PHP:
 		// The master stays only while another pool still uses this PHP version.
 		plan = append(plan, installer.Step{Name: "php-fpm pool", Actions: dropPHPPoolActions(s, s.PHPVersion)})
-	case site.Node, site.Python:
+	case site.Node, site.Python, site.Go:
 		plan = append(plan, installer.Step{Name: string(s.Kind) + " service", Actions: []installer.Action{
 			installer.Run("systemctl", "disable", "--now", unit.Name(s)),
 			installer.Run("rm", "-f", "/etc/systemd/system/"+unit.Name(s)),
@@ -200,7 +241,7 @@ func Plan(s site.Site, o Options) (installer.Plan, error) {
 		plan = append(plan, installer.Step{Name: "php-fpm pool", Actions: []installer.Action{
 			// The package's default pool would keep idle workers alive for no site.
 			installer.Run("sh", "-c", fmt.Sprintf("[ ! -e %[1]swww.conf ] || mv %[1]swww.conf %[1]swww.conf.disabled", pool)),
-			installer.WriteFile(pool+s.Name+".conf", o.Profile.PHPPoolWith(s.Name, s.User, PHPSocket(s.Name), s.PHPPoolLines(o.Profile.PHPMemoryLimitMB), s.RequestSeconds()), 0o644),
+			installer.WriteFile(pool+s.Name+".conf", PHPPool(s, o), 0o644),
 			installer.Run(distro.PHPFPMBinary(v), "-t"),
 			installer.Run("systemctl", "enable", distro.PHPService(v)),
 			installer.Run("systemctl", "reload-or-restart", distro.PHPService(v)),
@@ -221,6 +262,23 @@ func Plan(s site.Site, o Options) (installer.Plan, error) {
 			// Not "enable --now": a unit that is already running would keep its old version, port and memory limit.
 			installer.Run("systemctl", "restart", unit.Name(s)),
 		}})
+	case site.Go:
+		mem := o.NodeMemMB
+		if s.MemMB > 0 {
+			mem = s.MemMB
+		}
+		content, err := unit.Go(s, mem)
+		if err != nil {
+			return nil, err
+		}
+		actions := []installer.Action{
+			installer.WriteFile("/etc/systemd/system/"+unit.Name(s), content, 0o644),
+			installer.Run("systemctl", "daemon-reload"),
+			installer.Run("systemctl", "enable", unit.Name(s)),
+			installer.Run("systemctl", "restart", unit.Name(s)),
+		}
+		plan = append(plan, installer.Step{Name: "go service", Actions: actions})
+
 	case site.Python:
 		mem := o.NodeMemMB
 		if s.MemMB > 0 {
@@ -238,6 +296,14 @@ func Plan(s site.Site, o Options) (installer.Plan, error) {
 			installer.Run("systemctl", "enable", unit.Name(s)),
 			installer.Run("systemctl", "restart", unit.Name(s)),
 		}})
+	}
+
+	if s.Apache() {
+		step, err := apacheStep(s)
+		if err != nil {
+			return nil, err
+		}
+		plan = append(plan, step)
 	}
 
 	conf, err := vhost.Render(s, vhost.Options{TLS: o.TLS || s.TLS, CertDir: o.CertDir})
@@ -311,7 +377,14 @@ func ChangePlan(old, cur site.Site, o Options) (installer.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if old.Kind != site.PHP || cur.Kind != site.PHP || old.PHPVersion == cur.PHPVersion {
+	if old.Apache() && !cur.Apache() {
+		next = append(next, apacheStop(old))
+	}
+
+	if old.Kind != cur.Kind {
+		return changeKindPlan(old, cur, next, o.RecoverKind), nil
+	}
+	if old.Kind != site.PHP || old.PHPVersion == cur.PHPVersion {
 		return next, nil
 	}
 	for si, st := range next {

@@ -31,13 +31,23 @@ func runDB(args []string) {
 		dbPmaDrop(args[1:])
 	case "pmaclean":
 		dbPmaClean(args[1:])
+	case "adminer":
+		dbAdminer(args[1:])
+	case "adminerdrop":
+		dbAdminerDrop(args[1:])
+	case "adminerclean":
+		dbAdminerClean(args[1:])
+	case "remote":
+		dbRemote(args[1:])
+	case "settings":
+		dbSettings(args[1:])
 	default:
 		dbUsage()
 	}
 }
 
 func dbUsage() {
-	fmt.Fprintln(os.Stderr, "usage: mpn db <add|list|passwd|remove|pma|pmadrop|pmaclean> [flags]   (add -h for the flags)")
+	fmt.Fprintln(os.Stderr, "usage: mpn db <add|list|passwd|remove|remote|settings|pma|pmadrop|pmaclean|adminer|adminerdrop|adminerclean> [flags]   (add -h for the flags)")
 	os.Exit(2)
 }
 
@@ -46,7 +56,8 @@ func dbAdmin() dbadmin.Admin {
 	requireLinuxRoot()
 	client, err := dbadmin.Detect()
 	fail(err)
-	return dbadmin.Admin{R: dbadmin.ExecRunner{Client: client}}
+	// With the old password plugin of MySQL on, a password that is set again also moves the user to it, so PHP older than 7.4 can use it.
+	return dbadmin.Admin{R: dbadmin.ExecRunner{Client: client}, Native: mysqlLegacyAuthOn()}
 }
 
 func dbAdd(args []string) {
@@ -54,8 +65,12 @@ func dbAdd(args []string) {
 	db := fs.String("db", defaultDB, "mpn database path")
 	siteName := fs.String("site", "", "site the database belongs to")
 	name := fs.String("name", "", "database and user name (default: the site name with - turned into _)")
+	engine := fs.String("engine", dbadmin.EngineMySQL, "the server to make it on: mysql (MariaDB or MySQL) or postgresql")
 	apply := fs.Bool("apply", false, "create it on the database server (Linux, root); otherwise only describe it")
 	_ = fs.Parse(args)
+	if *engine != dbadmin.EngineMySQL && *engine != dbadmin.EnginePostgres {
+		fail(fmt.Errorf("-engine must be mysql or postgresql"))
+	}
 	st := openStore(*db)
 	defer st.Close()
 	if _, err := st.GetSite(*siteName); err != nil {
@@ -84,21 +99,31 @@ func dbAdd(args []string) {
 		fmt.Printf("would create database %q and user %q for site %q, with all privileges on that database only and a generated password\n(dry run: add -apply to do it)\n", *name, *name, *siteName)
 		return
 	}
-	adm := dbAdmin()
+	adm := adminFor(*engine)
 	pw, err := dbadmin.NewPassword()
 	fail(err)
 	// The record of a database can outlive the database: somebody dropped it with the mysql command or phpMyAdmin. The
 	// record would then refuse the name for good. When the server has neither a database nor a user of that name, and the
 	// record is this site's own, it is stale and goes.
 	if old, gerr := st.GetDatabase(*name); gerr == nil && old.Site == *siteName {
-		used, uerr := adm.InUse(*name)
+		used, uerr := adminFor(old.Engine).InUse(*name)
 		fail(uerr)
 		if !used {
 			fail(st.DeleteDatabase(*name))
 			fmt.Printf("note: the record of %q was left from a database that no longer exists on the server; it was replaced\n", *name)
 		}
 	}
-	fail(st.AddDatabase(*siteName, *name)) // first, so a name that is taken is refused before the server is touched
+	if *engine == dbadmin.EngineMySQL && postgresInstalled() { // names are unique across the two servers
+		if used, uerr := pgAdmin().InUse(*name); uerr == nil && used {
+			fail(fmt.Errorf("a database or role named %q already exists on the PostgreSQL server", *name))
+		}
+	}
+	if *engine == dbadmin.EnginePostgres && unitOf("database") != "" {
+		if used, uerr := dbAdmin().InUse(*name); uerr == nil && used {
+			fail(fmt.Errorf("a database or user named %q already exists on the MariaDB/MySQL server", *name))
+		}
+	}
+	fail(st.AddDatabaseOn(*siteName, *name, *engine)) // first, so a name that is taken is refused before the server is touched
 	if err := adm.Create(*name, pw); err != nil {
 		_ = st.DeleteDatabase(*name)
 		fail(err)
@@ -120,7 +145,7 @@ func dbList(args []string) {
 	if *asJSON {
 		rows := []dbRow{}
 		for _, d := range list {
-			rows = append(rows, dbRow{Name: d.Name, Site: d.Site})
+			rows = append(rows, dbRow{Name: d.Name, Site: d.Site, Engine: d.Engine})
 		}
 		printJSON(rows)
 		return
@@ -148,7 +173,7 @@ func dbPasswd(args []string) {
 		fmt.Printf("would give user %q (site %q) a new password; the old one stops working at once\n(dry run: add -apply to do it)\n", d.Name, d.Site)
 		return
 	}
-	adm := dbAdmin()
+	adm := adminFor(d.Engine)
 	var pw string
 	if *stdin {
 		line, rerr := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -184,8 +209,20 @@ func dbRemove(args []string) {
 		fmt.Printf("would DELETE database %q with all its data, and its user (site %q); this cannot be undone\n(dry run: add -apply to do it)\n", d.Name, d.Site)
 		return
 	}
+	if d.Engine == dbadmin.EnginePostgres {
+		fail(pgAdmin().Drop(d.Name))
+		fail(st.DeleteDatabase(d.Name))
+		fmt.Printf("database %q and its role were deleted\n", d.Name)
+		return
+	}
 	adm := dbAdmin()
+	hosts, _ := adm.Hosts(d.Name)
 	fail(adm.Drop(d.Name))
 	fail(st.DeleteDatabase(d.Name))
+	if len(hosts) > 0 { // its firewall rules go, and the server stops listening outside when it was the last one
+		if engine, err := dbEngine(); err == nil {
+			fail(dbRemoteSync(st, engine))
+		}
+	}
 	fmt.Printf("database %q and its user were deleted\n", d.Name)
 }

@@ -16,7 +16,7 @@ import (
 //go:embed templates/*.html
 var templateFS embed.FS
 
-//go:embed assets/logo.svg assets/app.css assets/app.js assets/theme.js assets/terminal.js assets/fileeditor.js assets/filemanager.js assets/monitor.js assets/editor assets/fonts assets/vendor/xterm.js assets/vendor/xterm.css assets/vendor/addon-fit.js
+//go:embed assets/brand/*.svg assets/brand/fail2ban.png assets/404-server.webp assets/logo.svg assets/app.css assets/panel.css assets/app.js assets/theme.js assets/terminal.js assets/fileeditor.js assets/filemanager.js assets/monitor.js assets/editor assets/fonts assets/vendor/xterm.js assets/vendor/xterm.css assets/vendor/addon-fit.js
 var assetFS embed.FS
 
 // page is a page drawn from the files in templates/: a shell (the frame around the page) and the page's own content.
@@ -29,9 +29,9 @@ type page struct {
 var pages = map[string]page{}
 
 func init() {
-	for name, shell := range map[string]string{"login": "auth", "setup": "auth", "notfound": "auth", "sites": "base", "result": "base", "confirm": "base", "sitenew": "base", "site": "base", "fileedit": "base", "filerename": "base", "pmaopen": "base", "firewall": "base", "security": "base", "email": "base", "cloudlist": "base", "monitor": "base", "services": "base", "settings": "base", "update": "base", "emailcf": "base", "activity": "base", "notify": "base"} {
-		t := template.Must(template.New(name).Funcs(template.FuncMap{"T": T, "stamp": stampText, "asset": assetURL, "join": strings.Join, "ports": svcport.Join, "portServices": func() []string { return svcport.Services }, "siteMenu": siteMenu, "dict": dict, "lang": func() string { return defaultLanguage }, "langInfo": func() language { return languageOf(defaultLanguage) }, "languages": func() []language { return languages }, "runtime": func(row siteRow) string { return row.Runtime() }}).
-			ParseFS(templateFS, append([]string{"templates/" + shell + ".html", "templates/" + name + ".html", "templates/language.html", "templates/footer.html"}, extraTemplates[name]...)...))
+	for name, shell := range map[string]string{"login": "auth", "setup": "auth", "notfound": "auth", "sites": "base", "result": "base", "confirm": "base", "sitenew": "base", "site": "base", "fileedit": "base", "filerename": "base", "pmaopen": "base", "firewall": "base", "security": "base", "email": "base", "cloudlist": "base", "monitor": "base", "dashboard": "base", "services": "base", "cloudflare-dns": "base", "local-dns": "base", "pagespeed": "base", "settings": "base", "users": "base", "update": "base", "emailcf": "base", "activity": "base", "notify": "base", "dbremote": "base", "dbsettings": "base"} {
+		t := template.Must(template.New(name).Funcs(template.FuncMap{"T": T, "stamp": stampText, "asset": assetURL, "serviceBrand": serviceBrand, "join": strings.Join, "ports": svcport.Join, "dnsRecordTypes": func() []string { return []string{"A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV"} }, "portServices": func() []string { return svcport.Services }, "siteMenu": siteMenu, "dict": dict, "lang": func() string { return defaultLanguage }, "langInfo": func() language { return languageOf(defaultLanguage) }, "languages": func() []language { return languages }, "runtime": func(row siteRow) string { return row.Runtime() }}).
+			ParseFS(templateFS, append([]string{"templates/" + shell + ".html", "templates/" + name + ".html", "templates/language.html", "templates/footer.html", "templates/meter.html"}, extraTemplates[name]...)...))
 		pages[name] = page{t, shell}
 	}
 }
@@ -60,8 +60,30 @@ func (s *Server) execute(w io.Writer, v view) {
 
 // assetFiles maps the name a page uses to the embedded file and its type.
 var assetFiles = map[string]struct{ path, ctype string }{
-	"logo.svg": {"assets/logo.svg", "image/svg+xml"},
-	"app.css":  {"assets/app.css", "text/css; charset=utf-8"},
+	"brand/adminer.svg":     {"assets/brand/adminer.svg", "image/svg+xml"},
+	"brand/almalinux.svg":   {"assets/brand/almalinux.svg", "image/svg+xml"},
+	"brand/apache.svg":      {"assets/brand/apache.svg", "image/svg+xml"},
+	"brand/centos.svg":      {"assets/brand/centos.svg", "image/svg+xml"},
+	"brand/debian.svg":      {"assets/brand/debian.svg", "image/svg+xml"},
+	"brand/dovecot.svg":     {"assets/brand/dovecot.svg", "image/svg+xml"},
+	"brand/fail2ban.png":    {"assets/brand/fail2ban.png", "image/png"},
+	"brand/memcached.svg":   {"assets/brand/memcached.svg", "image/svg+xml"},
+	"brand/mariadb.svg":     {"assets/brand/mariadb.svg", "image/svg+xml"},
+	"brand/mysql.svg":       {"assets/brand/mysql.svg", "image/svg+xml"},
+	"brand/nginx.svg":       {"assets/brand/nginx.svg", "image/svg+xml"},
+	"brand/nodejs.svg":      {"assets/brand/nodejs.svg", "image/svg+xml"},
+	"brand/php.svg":         {"assets/brand/php.svg", "image/svg+xml"},
+	"brand/phpmyadmin.svg":  {"assets/brand/phpmyadmin.svg", "image/svg+xml"},
+	"brand/postfix.svg":     {"assets/brand/postfix.svg", "image/svg+xml"},
+	"brand/postgresql.svg":  {"assets/brand/postgresql.svg", "image/svg+xml"},
+	"brand/redis.svg":       {"assets/brand/redis.svg", "image/svg+xml"},
+	"brand/rocky-linux.svg": {"assets/brand/rocky-linux.svg", "image/svg+xml"},
+	"brand/telegram.svg":    {"assets/brand/telegram.svg", "image/svg+xml"},
+	"brand/ubuntu.svg":      {"assets/brand/ubuntu.svg", "image/svg+xml"},
+	"404-server.webp":       {"assets/404-server.webp", "image/webp"},
+	"logo.svg":              {"assets/logo.svg", "image/svg+xml"},
+	"app.css":               {"assets/app.css", "text/css; charset=utf-8"},
+	"panel.css":             {"assets/panel.css", "text/css; charset=utf-8"},
 	// JetBrains Mono, the one typeface of the interface, as a variable font in three subsets. The browser fetches only
 	// the subsets a page actually needs, and the Vietnamese one carries the letters with diacritics.
 	"jbmono-latin.woff2":     {"assets/fonts/jbmono-latin.woff2", "font/woff2"},
@@ -95,7 +117,7 @@ var assetVersion = func() map[string]string {
 
 func assetURL(name string) string { return "/static/" + name + "?v=" + assetVersion[name] }
 
-func (s *Server) assetRoutes(mux *http.ServeMux) {
+func (s *Server) assetRoutes(mux routeMux) {
 	for name, f := range assetFiles {
 		body, _ := assetFS.ReadFile(f.path)
 		version := assetVersion[name]
@@ -120,4 +142,4 @@ func (s *Server) assetRoutes(mux *http.ServeMux) {
 }
 
 // extraTemplates are files parsed together with a page, for parts of it that are too long to keep in one file.
-var extraTemplates = map[string][]string{"site": {"templates/files.html", "templates/filedialogs.html", "templates/fileicons.html", "templates/overview.html", "templates/siteheader.html", "templates/ssl.html", "templates/vhost.html", "templates/cron.html", "templates/logs.html", "templates/cloud.html", "templates/wordpress.html", "templates/siteemail.html", "templates/activityrows.html"}, "fileedit": {"templates/fileicons.html"}, "activity": {"templates/activityrows.html"}}
+var extraTemplates = map[string][]string{"site": {"templates/files.html", "templates/filedialogs.html", "templates/fileicons.html", "templates/overview.html", "templates/siteheader.html", "templates/ssl.html", "templates/vhost.html", "templates/cron.html", "templates/bgtab.html", "templates/deployment.html", "templates/logs.html", "templates/cloud.html", "templates/wordpress.html", "templates/siteemail.html", "templates/activityrows.html"}, "fileedit": {"templates/fileicons.html"}, "activity": {"templates/activityrows.html"}}

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
@@ -48,6 +49,10 @@ func runWeb(args []string) {
 		webPasswd(args[1:])
 		return
 	}
+	if len(args) > 0 && args[0] == "user-off" {
+		webUserOff(args[1:])
+		return
+	}
 	if len(args) > 0 && args[0] == "2fa-off" {
 		webTwoFAOff(args[1:])
 		return
@@ -71,7 +76,21 @@ func webServe(args []string) {
 	sshAddr := fs.String("ssh", "auto", `SSH server of this machine, used to log in as a site's account with the panel's key; "auto" asks the root helper for the port sshd listens on`)
 	pmaPort := fs.Int("pma-port", 0, "port of the database browser (phpMyAdmin) on this machine; 0 when it is not installed")
 	pmaKeyFile := fs.String("pma-key", "/etc/mpn/pma/secret", "file with the key that the sign-on page of the database browser proves itself with")
+	adminerPort := fs.Int("adminer-port", 0, "port of Adminer, the web tool of PostgreSQL, on this machine; 0 when it is not installed")
+	adminerKeyFile := fs.String("adminer-key", installer.AdminerKeyFile, "file with the key that the plugin of Adminer proves itself with")
 	_ = fs.Parse(args)
+	var adminerKey []byte
+	if *adminerPort != 0 {
+		if *adminerPort < 1024 || *adminerPort > 65535 {
+			fail(fmt.Errorf("-adminer-port %d must be between 1024 and 65535", *adminerPort))
+		}
+		b, err := os.ReadFile(*adminerKeyFile)
+		fail(err)
+		adminerKey = []byte(strings.TrimSpace(string(b)))
+		if len(adminerKey) < 32 {
+			fail(fmt.Errorf("%s: the key must be at least 32 characters", *adminerKeyFile))
+		}
+	}
 	var pmaKey []byte
 	if *pmaPort != 0 {
 		if *pmaPort < 1024 || *pmaPort > 65535 {
@@ -127,6 +146,15 @@ func webServe(args []string) {
 		},
 	}
 	collector := monitor.New(monitor.ProcSource, filepath.Join(filepath.Dir(*account), "metrics.json"))
+	// A sign-in lasts 2 hours without use and 24 hours in all; a browser the person asked to remember stays signed in for 30 days.
+	// Both are kept next to the account, so an update or a restart of the panel signs nobody out.
+	sessions := webauth.NewSessions(2*time.Hour, 24*time.Hour, 20)
+	sessions.LongIdle, sessions.LongMax = 30*24*time.Hour, 30*24*time.Hour
+	sessions.File = filepath.Join(filepath.Dir(*account), "sessions.json")
+	sessions.Load()
+	// The panel looks for a new release by itself and keeps what it found next to the account, so a restart does not ask again at once.
+	updates := &web.UpdateChecker{File: filepath.Join(filepath.Dir(*account), "update-check.json")}
+	updates.Load()
 	srv := &web.Server{
 		Mon:     collector,
 		Account: func() (webauth.Account, error) { return webauth.LoadAccount(*account) },
@@ -138,17 +166,24 @@ func webServe(args []string) {
 		// The file of the panel's own name on port 443; when it is there, the database browser is opened under /pma/ of that name.
 		PanelDomainFile: installer.PanelDomainFile,
 		NotifySocket:    notify.Socket,
-		Sessions:        webauth.NewSessions(30*time.Minute, 12*time.Hour, 20),
-		Throttle:        webauth.NewThrottle(),
-		Hosts:           hosts,
-		HostsFile:       panelssl.HostsFile,
-		PMAPort:         *pmaPort,
-		PMAKey:          pmaKey,
-		Secure:          *secure,
-		TrustProxy:      *trustProxy,
-		Dialer:          sshDialer,
-		InstalledPHP:    site.InstalledPHP,
-		NodeRoot:        unit.NodeRoot,
+		Updates:         updates,
+		Sessions:        sessions,
+		// The delegated accounts sit next to the administrator's account. A damaged users file lets no delegated user in; the
+		// administrator still signs in.
+		UsersFile:      filepath.Join(filepath.Dir(*account), "users.json"),
+		Throttle:       webauth.NewThrottle(),
+		Hosts:          hosts,
+		HostsFile:      panelssl.HostsFile,
+		ProxyHostsFile: panelssl.ProxyHostsFile,
+		PMAPort:        *pmaPort,
+		PMAKey:         pmaKey,
+		AdminerPort:    *adminerPort,
+		AdminerKey:     adminerKey,
+		Secure:         *secure,
+		TrustProxy:     *trustProxy,
+		Dialer:         sshDialer,
+		InstalledPHP:   site.InstalledPHP,
+		NodeRoot:       unit.NodeRoot,
 		TermLog: func(event, site string, err error) {
 			if err != nil {
 				log.Printf("terminal %s: site %s: %v", event, site, err)
@@ -176,6 +211,8 @@ func webServe(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go collector.Run(ctx)
+	go updates.Run(ctx)
+	go srv.RunTerminalHistory(ctx)
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -233,12 +270,23 @@ func webPasswd(args []string) {
 		acct.TOTP, acct.TOTPStep = old.TOTP, old.TOTPStep // a new password does not switch the second step off: "mpn web 2fa-off" does
 	}
 	fail(webauth.SaveAccount(*account, acct, uid, gid))
+	// A new password ends every sign-in, the remembered ones too. The sessions are kept in a file so they outlive a restart of the
+	// panel; removing the file and restarting the panel is what ends them.
+	sessFile := filepath.Join(filepath.Dir(*account), "sessions.json")
+	if err := os.Remove(sessFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fail(err)
+	}
+	restarted := exec.Command("systemctl", "try-restart", "mpn-web.service").Run() == nil
 	if *stdin {
 		fmt.Printf("password of %q set\n", *name)
 	} else {
 		fmt.Printf("panel login\n\n  user:     %s\n  password: %s\n\nSave it now: only a hash is stored. Set a new one with:  mpn web passwd\n", *name, pw)
 	}
-	fmt.Println("A running panel keeps its signed-in sessions until they expire; restart it to end them: systemctl restart mpn-web")
+	if restarted {
+		fmt.Println("Every browser that was signed in has been signed out.")
+	} else {
+		fmt.Println("Restart the panel to sign out every browser: systemctl restart mpn-web")
+	}
 }
 
 // webTwoFAOff switches the two-step sign-in off, for somebody who has lost the app. It runs as root on the machine, which is
@@ -298,4 +346,69 @@ func webLoginTest(args []string) {
 	out, err := sess.Output("id -un")
 	fail(err)
 	fmt.Print(string(out))
+}
+
+// webUserOff disables a delegated account from the machine, for somebody who cannot reach the panel. It sets Disabled in the users
+// file and ends that user's sessions, both in memory and in the sessions file, so the user is signed out at once. A disabled user is
+// also refused on the next request, because the panel reads the users file on each one.
+func webUserOff(args []string) {
+	fs := flag.NewFlagSet("web user-off", flag.ExitOnError)
+	account := fs.String("account", defaultAccount, "file with the administrator account")
+	webUser := fs.String("web-user", "mpn-web", "account the panel runs as; it will own the file")
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		fail(errors.New("usage: mpn web user-off <name>"))
+	}
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		fail(errors.New("disabling a delegated account needs Linux and root"))
+	}
+	u, err := user.Lookup(*webUser)
+	fail(err)
+	uid, err := strconv.Atoi(u.Uid)
+	fail(err)
+	gid, err := strconv.Atoi(u.Gid)
+	fail(err)
+	if uid == 0 {
+		fail(errors.New("the web account must not be root"))
+	}
+	msg, err := disableDelegated(*account, fs.Arg(0), uid, gid)
+	fail(err)
+	fmt.Println(msg)
+}
+
+// disableDelegated sets Disabled on the named delegated user and ends that user's sessions. It is what webUserOff runs, split out
+// so the tests can call it without a root account.
+func disableDelegated(accountPath, name string, uid, gid int) (string, error) {
+	acct, err := webauth.LoadAccount(accountPath)
+	if err != nil {
+		return "", err
+	}
+	usersPath := filepath.Join(filepath.Dir(accountPath), "users.json")
+	users, err := webauth.LoadUsers(usersPath, acct.User)
+	if err != nil {
+		return "", err
+	}
+	idx := -1
+	for i := range users {
+		if users[i].Name == name {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return "", fmt.Errorf("no delegated user named %q", name)
+	}
+	if users[idx].Disabled {
+		return fmt.Sprintf("user %q is already disabled", name), nil
+	}
+	users[idx].Disabled = true
+	if err := webauth.SaveUsers(usersPath, users, acct.User, uid, gid); err != nil {
+		return "", err
+	}
+	// The same limits as the panel (runWeb), so loading and saving here neither expires nor drops sessions the panel keeps.
+	sess := webauth.NewSessions(2*time.Hour, 24*time.Hour, 20)
+	sess.LongIdle, sess.LongMax = 30*24*time.Hour, 30*24*time.Hour
+	sess.File = filepath.Join(filepath.Dir(accountPath), "sessions.json")
+	sess.Load()
+	sess.DeleteUser(name)
+	return fmt.Sprintf("user %q is disabled and signed out everywhere; enable again in Users", name), nil
 }

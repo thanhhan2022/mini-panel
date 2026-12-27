@@ -18,12 +18,33 @@ type backupRow struct {
 	SizeMB              float64 `json:"size_mb"`
 }
 
-func (s *Server) backupPages(mux *http.ServeMux) {
+func (s *Server) backupPages(mux routeMux) {
 	// The list of backups is the Backups tab of each website; only the actions have addresses of their own.
 	mux.HandleFunc("POST /backups/create", s.auth(s.createBackup))
 	mux.HandleFunc("GET /backups/restore", s.auth(s.restoreConfirm))
 	mux.HandleFunc("POST /backups/restore", s.auth(s.restoreBackup))
 	mux.HandleFunc("POST /backups/prune", s.auth(s.pruneBackups))
+	mux.HandleFunc("POST /backups/keep", s.auth(s.keepBackups))
+	mux.HandleFunc("POST /backups/local", s.auth(s.localBackups))
+}
+
+// keepBackups saves how many backups of a site are kept. The nightly backup, a backup made by hand and the copy off the server
+// keep that many; a smaller number deletes the older ones at once.
+func (s *Server) keepBackups(w http.ResponseWriter, r *http.Request, ss webauth.Session) {
+	T := translatorForWriter(w)
+	name := r.PostFormValue("site")
+	keep, err := strconv.Atoi(r.PostFormValue("keep"))
+	back := safeBack(r.PostFormValue("back"), "/backups")
+	switch {
+	case !site.ValidName(name):
+		s.refuseTo(w, ss, back, T("bk.keep.fail"), T("err.badsite"))
+	case err != nil || keep < 1 || keep > 365:
+		s.refuseTo(w, ss, back, T("bk.keep.fail"), T("err.keep"))
+	default:
+		res := s.runText(r, T, T("act.bk.keep", name), ctl.Request{Op: "backup.keep", Site: name, Keep: keep})
+		res.Back = back
+		s.finish(w, r, res)
+	}
 }
 
 func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, ss webauth.Session) {
@@ -105,6 +126,25 @@ func (s *Server) pruneBackups(w http.ResponseWriter, r *http.Request, ss webauth
 		s.refuseTo(w, ss, back, T("bk.pr.fail"), T("err.keep"))
 	default:
 		res := s.runText(r, T, T("act.bk.prune", name), ctl.Request{Op: "backup.prune", Site: name, Keep: keep})
+		res.Back = back
+		s.finish(w, r, res)
+	}
+}
+
+// localBackups saves how many backups stay on this server. The others are deleted only after the copy of them in the storage is
+// checked, at the next copy, so the number can be 0 for a site that keeps its backups in the storage only.
+func (s *Server) localBackups(w http.ResponseWriter, r *http.Request, ss webauth.Session) {
+	T := translatorForWriter(w)
+	name := r.PostFormValue("site")
+	local, err := strconv.Atoi(r.PostFormValue("local"))
+	back := safeBack(r.PostFormValue("back"), "/backups")
+	switch {
+	case !site.ValidName(name):
+		s.refuseTo(w, ss, back, T("bk.keep.fail"), T("err.badsite"))
+	case err != nil || local < 0 || local > 365:
+		s.refuseTo(w, ss, back, T("bk.keep.fail"), T("err.local"))
+	default:
+		res := s.runText(r, T, T("act.bk.local", name), ctl.Request{Op: "backup.local", Site: name, Keep: local})
 		res.Back = back
 		s.finish(w, r, res)
 	}

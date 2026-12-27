@@ -1,5 +1,8 @@
 {{define "content"}}
 {{template "siteheader" .}}
+<div class="site-layout">
+{{template "sitenav" .}}
+<div class="site-body">
 {{if .Error}}<div role="alert" class="alert-error mb-6"><span>{{.Error}}</span></div>{{end}}
 
 {{if eq .Tab "overview"}}
@@ -18,11 +21,20 @@
 {{template "appcard" .}}
 {{template "sshcard" .}}
 {{template "speedcard" .}}
+{{if .Site.Primary}}<section class="card mt-6 p-6">
+  <h2 class="h-section">Website Speed Test</h2>
+  <p class="hint">{{T "site.insights.hint"}}</p>
+  <a class="btn-sm mt-3" href="/pagespeed?site={{.Site.Name}}">{{T "site.insights.open"}}</a>
+</section>{{end}}
 {{template "webmailcard" .}}
+{{template "cachecard" .}}
 {{template "deletecard" .}}
 {{else if eq .Tab "ssl"}}{{template "ssltab" .}}
 {{else if eq .Tab "vhost"}}{{template "vhosttab" .}}
 {{else if eq .Tab "cron"}}{{template "crontab" .}}
+{{else if eq .Tab "pm2"}}{{template "pm2tab" .}}
+{{else if eq .Tab "deploy"}}{{template "deploytab" .}}
+{{else if eq .Tab "background"}}{{template "bgtab" .}}
 {{else if eq .Tab "logs"}}{{template "logstab" .}}
 {{else if eq .Tab "activity"}}{{template "activityrows" .}}
 {{else if eq .Tab "email"}}{{template "siteemail" .}}
@@ -33,17 +45,18 @@
 {{if .DBs}}
 <div class="table-wrap">
   <table class="tbl">
-    <thead><tr><th>{{T "db.col.name"}}</th><th></th></tr></thead>
+    <thead><tr><th>{{T "db.col.name"}}</th><th class="hidden sm:table-cell">{{T "db.col.server"}}</th><th></th></tr></thead>
     <tbody>
     {{range .DBs}}<tr>
       <td class="font-mono text-[13px] font-medium">{{.Name}}</td>
-      <td><div class="flex items-center justify-end gap-4">{{if $.PMA}}<form method="post" action="/databases/pma" target="_blank" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><button class="btn-sm">{{T "pma.open"}}</button></form>{{end}}<a class="btn-sm" href="/databases/passwd?name={{.Name}}&amp;back=/sites/{{$.Site.Name}}/databases">{{T "db.passwd"}}</a><a class="link-danger text-sm" href="/databases/remove?name={{.Name}}&amp;back=/sites/{{$.Site.Name}}/databases">{{T "db.remove"}}</a></div></td>
+      <td class="hidden sm:table-cell">{{if .Postgres}}<span class="badge-teal">PostgreSQL</span>{{else}}<span class="badge-gray">MariaDB / MySQL</span>{{end}}</td>
+      <td><div class="flex items-center justify-end gap-4">{{if .Postgres}}{{if and $.Adminer (call $.Can "manage")}}<form method="post" action="/databases/adminer" target="_blank" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><button class="btn-sm">{{T "adminer.open"}}</button></form>{{end}}{{else}}{{if and $.PMA (call $.Can "manage")}}<form method="post" action="/databases/pma" target="_blank" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.Name}}"><button class="btn-sm">{{T "pma.open"}}</button></form>{{end}}{{end}}{{if and (not .Postgres) (call $.Can "full")}}<a class="btn-sm" href="/databases/remote?name={{.Name}}&amp;site={{$.Site.Name}}">{{T "db.remote"}}</a>{{end}}{{if call $.Can "manage"}}<a class="btn-sm" href="/databases/passwd?name={{.Name}}&amp;back=/sites/{{$.Site.Name}}/databases">{{T "db.passwd"}}</a><a class="link-danger text-sm" href="/databases/remove?name={{.Name}}&amp;back=/sites/{{$.Site.Name}}/databases">{{T "db.remove"}}</a>{{end}}</div></td>
     </tr>{{end}}
     </tbody>
   </table>
 </div>
 {{else}}<div class="card p-10 text-center"><p class="font-medium">{{T "db.empty"}}</p></div>{{end}}
-<section class="card mt-6 p-6">
+{{if call .Can "manage"}}<section class="card mt-6 p-6">
   <h2 class="h-section">{{T "site.dbs.add"}}</h2>
   <form method="post" action="/databases/add" class="mt-4 max-w-2xl">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="site" value="{{.Site.Name}}"><input type="hidden" name="back" value="/sites/{{.Site.Name}}/databases">
@@ -56,14 +69,76 @@
       <button class="btn-primary shrink-0">{{T "db.add"}}</button>
     </div>
     <p class="hint">{{T "db.name.hint2" .DBBase}}</p>
+    {{if .PostgresOn}}<fieldset class="mt-4">
+      <legend class="label">{{T "db.engine"}}</legend>
+      <div class="mt-1 flex flex-wrap gap-4 text-sm">
+        <label class="inline-flex items-center gap-2"><input type="radio" name="engine" value="mysql" checked> MariaDB / MySQL</label>
+        <label class="inline-flex items-center gap-2"><input type="radio" name="engine" value="postgresql"> PostgreSQL</label>
+      </div>
+      <p class="hint">{{T "db.engine.hint"}}</p>
+    </fieldset>{{end}}
   </form>
   <p class="alert-warn mt-5">{{T "db.note"}}</p>
-</section>
+</section>{{end}}
 
+{{else if eq .Tab "terminal-history"}}
+<section class="card p-6">
+  <h2 class="h-section">{{T "term.history"}}</h2>
+  <p class="hint">{{T "term.history.retention"}}</p>
+  <div class="table-wrap mt-4">
+    <table class="tbl command-history-table">
+      <thead><tr><th scope="col">{{T "term.history.date"}}</th><th scope="col">{{T "term.history.user"}}</th><th scope="col">{{T "term.history.command"}}</th></tr></thead>
+      <tbody>
+      {{range .TerminalHistory}}
+        <tr>
+          <td><time datetime="{{.At.UTC.Format "2006-01-02T15:04:05Z"}}">{{.At.UTC.Format "2006-01-02 15:04:05"}} UTC</time></td>
+          <td><strong>{{.Actor}}</strong></td>
+          <td><pre class="text-sm">{{.Command}}</pre></td>
+        </tr>
+      {{else}}<tr><td colspan="3">{{T "term.history.empty"}}</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+</section>
 {{else if eq .Tab "terminal"}}
+{{if .Admin}}<a class="btn-sm mb-3" href="/sites/{{.Site.Name}}/terminal/history">{{T "term.history"}}</a>{{end}}
 {{if .SSHEnabled}}
 <link rel="stylesheet" href="{{asset "xterm.css"}}">
-<div class="mb-2 flex flex-wrap items-center justify-between gap-2"><span id="terminal-state" class="badge-gray"></span><span class="hint mt-0">{{T "term.hint"}}</span></div>
+<div class="mb-2 flex flex-wrap items-center justify-between gap-2"><span id="terminal-state" class="badge-gray"></span><span class="hint mt-0">{{T "term.hint"}} {{T "term.history.notice"}}</span></div>
+<details id="terminal-snippets" class="card mb-3 p-4" hidden data-url="/sites/{{.Site.Name}}/terminal/snippets" data-account="{{.User}}" data-site="{{.Site.Name}}" data-site-user="{{.Site.User}}"
+  data-invalid="{{T "term.snippets.invalid"}}" data-unavailable="{{T "term.snippets.unavailable"}}" data-offline="{{T "term.closed"}}">
+  <summary class="cursor-pointer font-medium">{{T "term.snippets"}}</summary>
+  <button type="button" class="btn-sm mt-3" data-snippet-add>{{T "term.snippets.add"}}</button>
+  <dialog class="fm-dialog" aria-labelledby="terminal-snippet-title">
+  <div class="p-6">
+  <h2 id="terminal-snippet-title" class="h-section" data-add="{{T "term.snippets.add"}}" data-edit="{{T "fm.edit"}}">{{T "term.snippets.add"}}</h2>
+  <form class="mt-3 grid gap-2">
+    <label for="terminal-snippet-name" class="label">{{T "bg.field.name"}}</label>
+    <input id="terminal-snippet-name" name="snippet-name" class="field" required maxlength="80" autocomplete="off">
+    <label for="terminal-snippet-command" class="label">{{T "bg.col.command"}}</label>
+    <input id="terminal-snippet-command" name="snippet-command" class="field font-mono" required maxlength="2048" autocomplete="off" spellcheck="false">
+    <div class="flex flex-wrap gap-2">
+      <button type="submit" class="btn-sm">{{T "fm.save"}}</button>
+      <button type="button" class="btn-sm" data-snippet-cancel>{{T "c.cancel"}}</button>
+    </div>
+    <p class="hint" role="status" data-snippet-form-status></p>
+  </form>
+  </div>
+  </dialog>
+  <p class="hint" role="status" data-snippet-status></p>
+  <ul class="mt-3 space-y-2" data-snippet-list></ul>
+  <template>
+    <li class="rounded-lg border border-border p-3">
+      <p class="break-all text-sm font-medium" data-snippet-name></p>
+      <code class="block break-all text-sm" data-snippet-command></code>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <button type="button" class="btn-sm" data-snippet-insert>{{T "term.snippets.insert"}}</button>
+        <button type="button" class="btn-sm" data-snippet-edit>{{T "fm.edit"}}</button>
+        <button type="button" class="btn-sm" data-snippet-delete>{{T "fm.delete.btn"}}</button>
+      </div>
+    </li>
+  </template>
+</details>
 <div id="terminal" class="h-[30rem] overflow-hidden rounded-xl border border-border bg-[#0b1220] p-2"
   data-ws="/sites/{{.Site.Name}}/terminal/ws" data-csrf="{{.CSRF}}" data-nonce="{{.Nonce}}"
   data-t-connecting="{{T "term.connecting"}}" data-t-connected="{{T "term.connected"}}" data-t-closed="{{T "term.closed"}}" data-t-failed="{{T "term.failed"}}"></div>
@@ -84,7 +159,7 @@
       <td>{{if eq .State "ok"}}<span class="badge-teal">{{T "backup.state.ok"}}</span>{{else if eq .State "incomplete"}}<span class="badge-amber">{{T "backup.state.incomplete"}}</span>{{else}}<span class="badge-rose">{{T "backup.state.unreadable"}}</span>{{end}}</td>
       <td><div class="flex flex-wrap gap-1">{{if .Files}}<span class="badge-gray">{{T "bk.files"}}</span>{{end}}{{range .Databases}}<span class="badge-gray">db:{{.}}</span>{{end}}</div></td>
       <td class="whitespace-nowrap">{{if eq .State "ok"}}{{printf "%.1f" .SizeMB}} MB{{end}}</td>
-      <td class="text-right">{{if eq .State "ok"}}<a class="btn-sm" href="/backups/restore?site={{.Site}}&amp;backup={{.Backup}}&amp;back=/sites/{{$.Site.Name}}/backups">{{T "bk.restore"}}</a>{{end}}</td>
+      <td class="text-right">{{if eq .State "ok"}}{{if call $.Can "full"}}<a class="btn-sm" href="/backups/restore?site={{.Site}}&amp;backup={{.Backup}}&amp;back=/sites/{{$.Site.Name}}/backups">{{T "bk.restore"}}</a>{{end}}{{end}}</td>
     </tr>{{end}}
     </tbody>
   </table>
@@ -92,9 +167,24 @@
 {{else}}<div class="card p-10 text-center"><p class="font-medium">{{T "bk.empty"}}</p></div>{{end}}
 <section class="card mt-6 p-6">
   <h2 class="h-section">{{T "site.bk.create"}}</h2>
-  <form method="post" action="/backups/create" class="mt-4"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="site" value="{{.Site.Name}}"><input type="hidden" name="back" value="/sites/{{.Site.Name}}/backups"><button class="btn-primary">{{T "bk.create"}}</button></form>
-  <p class="alert-warn mt-5">{{T "bk.note"}}</p>
+  {{if call .Can "manage"}}<form method="post" action="/backups/create" class="mt-4"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="site" value="{{.Site.Name}}"><input type="hidden" name="back" value="/sites/{{.Site.Name}}/backups"><button class="btn-primary">{{T "bk.create"}}</button></form>{{end}}
+  <p class="alert-warn mt-5">{{T "bk.note" .BackupKeep}}</p>
 </section>
+{{if call .Can "manage"}}<section class="card mt-6 p-6">
+  <h2 class="h-section">{{T "bk.keep.title"}}</h2>
+  <form method="post" action="/backups/keep" class="mt-4 flex flex-wrap items-center justify-between gap-4">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="site" value="{{.Site.Name}}"><input type="hidden" name="back" value="/sites/{{.Site.Name}}/backups">
+    <div class="min-w-48 flex-1"><label class="label" for="bk-keep">{{T "bk.keep.label"}}</label><p class="hint mt-1">{{T "bk.keep.d"}}</p></div>
+    <div class="flex shrink-0 items-center gap-3"><input id="bk-keep" name="keep" type="number" min="1" max="365" required value="{{.BackupKeep}}" class="field w-24"><button class="btn-primary">{{T "bk.keep.btn"}}</button></div>
+  </form>
+  {{if .BackupCloud}}<form method="post" action="/backups/local" class="mt-4 flex flex-wrap items-center justify-between gap-4 border-t pt-4">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="site" value="{{.Site.Name}}"><input type="hidden" name="back" value="/sites/{{.Site.Name}}/backups">
+    <div class="min-w-48 flex-1"><label class="label" for="bk-local">{{T "bk.local.label"}}</label><p class="hint mt-1">{{T "bk.local.d" .BackupKeep}}</p></div>
+    <div class="flex shrink-0 items-center gap-3"><input id="bk-local" name="local" type="number" min="0" max="{{.BackupKeep}}" required value="{{.BackupLocal}}" class="field w-24"><button class="btn-primary">{{T "bk.keep.btn"}}</button></div>
+  </form>{{end}}
+</section>{{end}}
 {{template "cloudcard" .}}
 {{end}}
+</div>
+</div>
 {{end}}

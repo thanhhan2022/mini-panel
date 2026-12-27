@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"slices"
 
 	"mpn/internal/access"
 	"mpn/internal/apps"
@@ -14,20 +15,45 @@ import (
 // siteTabLink is one entry of the menu of a site: the key names its icon and its label (tab.<key>), the path follows /sites/<name>.
 type siteTabLink struct{ Key, Path string }
 
-// siteMenu is the menu of a site, most used first. SSH/SFTP is a card of the Overview, not a tab.
-func siteMenu(r siteRow) []siteTabLink {
-	menu := []siteTabLink{{"overview", ""}, {"files", "/files"}, {"databases", "/databases"}, {"email", "/email"}, {"ssl", "/ssl"}, {"backups", "/backups"}, {"cron", "/cron"}, {"logs", "/logs"}, {"activity", "/activity"}, {"terminal", "/terminal"}, {"vhost", "/vhost"}}
-	if r.App == "wordpress" { // the manager comes right after the overview: it is what a WordPress site is mostly used through
-		menu = append([]siteTabLink{menu[0], {"wordpress", "/wordpress"}}, menu[1:]...)
-	}
-	return menu
+// siteTabGroup is a heading of the side menu of a site (sgroup.<key>) and the entries under it.
+type siteTabGroup struct {
+	Key  string
+	Tabs []siteTabLink
 }
 
-func (s *Server) sitePagesOfOne(mux *http.ServeMux) {
-	for _, tab := range []string{"", "/ssl", "/vhost", "/databases", "/backups", "/cron", "/logs", "/activity", "/email", "/wordpress"} {
+// siteMenu is the side menu of a site, in groups, most used first. SSH/SFTP is a card of the Overview, not a tab. An entry the
+// site cannot have is left out, and so is a group left empty.
+func siteMenu(r siteRow) []siteTabGroup {
+	site := []siteTabLink{{"overview", ""}}
+	if r.App == "wordpress" { // the manager comes right after the overview: it is what a WordPress site is mostly used through
+		site = append(site, siteTabLink{"wordpress", "/wordpress"})
+	}
+	site = append(site, siteTabLink{"files", "/files"}, siteTabLink{"email", "/email"}, siteTabLink{"ssl", "/ssl"})
+	run := []siteTabLink{{"cron", "/cron"}}
+	switch r.Kind {
+	case "node":
+		run = append(run, siteTabLink{"pm2", "/pm2"})
+	case "static":
+		run = append(run, siteTabLink{"deploy", "/deploy"})
+	}
+	if bgRuntime(r.Kind) != "" { // static and proxy sites cannot run services, so they get no entry
+		run = append(run, siteTabLink{"background", "/background"})
+	}
+	run = append(run, siteTabLink{"logs", "/logs"}, siteTabLink{"activity", "/activity"})
+	return []siteTabGroup{
+		{"site", site},
+		{"data", []siteTabLink{{"databases", "/databases"}, {"backups", "/backups"}}},
+		{"run", run},
+		{"advanced", []siteTabLink{{"terminal", "/terminal"}, {"vhost", "/vhost"}}},
+	}
+}
+
+func (s *Server) sitePagesOfOne(mux routeMux) {
+	mux.HandleFunc("GET /sites/{name}/whois", s.auth(s.websiteWhois))
+	for _, tab := range []string{"", "/ssl", "/vhost", "/databases", "/backups", "/cron", "/background", "/logs", "/activity", "/email", "/wordpress"} {
 		tab := tab
 		mux.HandleFunc("GET /sites/{name}"+tab, s.auth(func(w http.ResponseWriter, r *http.Request, ss webauth.Session) {
-			s.siteTab(w, r, ss, map[string]string{"": "overview", "/ssl": "ssl", "/vhost": "vhost", "/databases": "databases", "/backups": "backups", "/cron": "cron", "/logs": "logs", "/activity": "activity", "/email": "email", "/wordpress": "wordpress"}[tab])
+			s.siteTab(w, r, ss, map[string]string{"": "overview", "/ssl": "ssl", "/vhost": "vhost", "/databases": "databases", "/backups": "backups", "/cron": "cron", "/background": "background", "/logs": "logs", "/activity": "activity", "/email": "email", "/wordpress": "wordpress"}[tab])
 		}))
 	}
 	// SSH/SFTP moved into the Overview; the old address still works for bookmarks.
@@ -41,14 +67,21 @@ func (s *Server) sitePagesOfOne(mux *http.ServeMux) {
 	mux.HandleFunc("POST /sites/{name}/cron", s.auth(s.addCron))
 	mux.HandleFunc("POST /sites/{name}/cron/{id}/toggle", s.auth(s.toggleCron))
 	mux.HandleFunc("POST /sites/{name}/cron/{id}/delete", s.auth(s.deleteCron))
+	mux.HandleFunc("POST /sites/{name}/background", s.auth(s.addBg))
+	mux.HandleFunc("POST /sites/{name}/background/{id}/edit", s.auth(s.editBg))
+	mux.HandleFunc("POST /sites/{name}/background/{id}/toggle", s.auth(s.toggleBg))
+	mux.HandleFunc("POST /sites/{name}/background/{id}/restart", s.auth(s.restartBg))
+	mux.HandleFunc("POST /sites/{name}/background/{id}/delete", s.auth(s.deleteBg))
 	mux.HandleFunc("POST /sites/{name}/vhost", s.auth(s.saveVhost))
 	mux.HandleFunc("POST /sites/{name}/vhost/reset", s.auth(s.resetVhost))
 	mux.HandleFunc("POST /sites/{name}/domain", s.auth(s.saveDomain))
 	mux.HandleFunc("POST /sites/{name}/ssl/letsencrypt", s.auth(s.sslLetsEncrypt))
+	mux.HandleFunc("POST /sites/{name}/ssl/cloudflare", s.auth(s.sslCloudflare))
 	mux.HandleFunc("POST /sites/{name}/ssl/custom", s.auth(s.sslCustom))
 	mux.HandleFunc("POST /sites/{name}/ssl/csr", s.auth(s.sslCSR))
 	mux.HandleFunc("POST /sites/{name}/ssl/off", s.auth(s.sslOff))
 	mux.HandleFunc("POST /sites/{name}/ssl/redirect", s.auth(s.sslRedirect))
+	mux.HandleFunc("POST /sites/{name}/kind", s.auth(s.changeSiteKind))
 	mux.HandleFunc("POST /sites/{name}/settings", s.auth(s.saveSettings))
 	mux.HandleFunc("POST /sites/{name}/speed", s.auth(s.saveSpeed))
 	mux.HandleFunc("POST /sites/{name}/webmail", s.auth(s.saveWebmail))
@@ -56,6 +89,7 @@ func (s *Server) sitePagesOfOne(mux *http.ServeMux) {
 	for path, h := range map[string]func(http.ResponseWriter, *http.Request, webauth.Session){
 		"POST /sites/{name}/email/domain/add":    s.mailDomainAdd,
 		"POST /sites/{name}/email/domain/delete": s.mailDomainDel,
+		"POST /sites/{name}/email/box/import":    s.mailBoxImport,
 		"POST /sites/{name}/email/box/add":       s.mailBoxAdd,
 		"POST /sites/{name}/email/box/passwd":    s.mailBoxPasswd,
 		"POST /sites/{name}/email/box/quota":     s.mailBoxQuota,
@@ -67,6 +101,11 @@ func (s *Server) sitePagesOfOne(mux *http.ServeMux) {
 	} {
 		mux.HandleFunc(path, s.auth(s.siteMailPost(h)))
 	}
+	for _, tab := range []string{"pm2", "deploy"} {
+		mux.HandleFunc("GET /sites/{name}/"+tab, s.auth(func(w http.ResponseWriter, r *http.Request, ss webauth.Session) { s.siteTab(w, r, ss, tab) }))
+	}
+	mux.HandleFunc("POST /sites/{name}/pm2", s.auth(s.pm2Action))
+	mux.HandleFunc("POST /sites/{name}/deploy", s.auth(s.deployAction))
 	s.cloudRoutes(mux)
 	s.appRoutes(mux)
 	s.wpRoutes(mux)
@@ -115,7 +154,24 @@ func (s *Server) siteTab(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 	}
 	v := view{Page: "site", Site: row, Tab: tab, ServerIP: serverIP(r.Host)}
 	switch tab {
+	case "pm2":
+		if row.Kind != "node" {
+			http.NotFound(w, r)
+			return
+		}
+		v.PM2 = s.loadPM2(T, r, row)
+	case "deploy":
+		if row.Kind != "static" {
+			http.NotFound(w, r)
+			return
+		}
+		v.Deploy = &deployView{}
+		v.Error = s.listText(T, ctl.Request{Op: "site.deployinfo", Site: row.Name}, v.Deploy)
 	case "overview":
+		v.Kinds = siteKinds
+		if want := r.URL.Query().Get("change_kind"); want != row.Kind && slices.Contains(siteKinds, want) {
+			v.ChangeKind = want
+		}
 		v.Dom = newDomainView(row)
 		var e string
 		if v.Over, e = s.loadOverviewText(T, row); e != "" {
@@ -123,12 +179,15 @@ func (s *Server) siteTab(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 		}
 		s.loadSSH(&v, r, row)
 		v.Apps, v.Locales = appOptions(), apps.Locales
+		v.Caches, _ = s.loadCaches(T, row.Name) // a helper from before the caches shows no card
 	case "ssl":
 		v.SSL = s.loadSSLText(T, row, v.ServerIP)
 	case "vhost":
 		v.VH = s.loadVhostText(T, row)
 	case "cron":
 		v.Cron = s.loadCronText(T, row)
+	case "background":
+		v.Bg = s.loadBgText(T, row)
 	case "logs":
 		v.Log = s.loadLogs(r, row)
 	case "activity":
@@ -138,10 +197,29 @@ func (s *Server) siteTab(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 	case "databases":
 		v.DBBase = dbadmin.BaseName(row.Name)
 		v.PMA = s.pmaOn()
+		v.Adminer = s.adminerOn()
+		v.PostgresOn = s.postgresOn()
 		v.Error = s.listText(T, ctl.Request{Op: "db.list", Site: row.Name}, &v.DBs)
 	case "backups":
 		v.Error = s.listText(T, ctl.Request{Op: "backup.list", Site: row.Name}, &v.Backups)
+		var k struct{ Keep int }
+		if s.listText(T, ctl.Request{Op: "backup.keepinfo", Site: row.Name}, &k) == "" && k.Keep > 0 {
+			v.BackupKeep = k.Keep
+		} else {
+			v.BackupKeep = 7 // a helper from before the number could be chosen
+		}
 		v.Cloud = s.loadCloudText(T, row.Name)
+		v.BackupLocal = v.BackupKeep
+		var l struct {
+			Cloud bool
+			Local int
+		}
+		if s.listText(T, ctl.Request{Op: "backup.localinfo", Site: row.Name}, &l) == "" {
+			v.BackupCloud = l.Cloud
+			if l.Local >= 0 && l.Local <= v.BackupKeep {
+				v.BackupLocal = l.Local
+			}
+		}
 	case "wordpress":
 		if row.App != "wordpress" {
 			http.NotFound(w, r)

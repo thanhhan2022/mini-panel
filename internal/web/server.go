@@ -27,9 +27,10 @@ type Server struct {
 	Hosts    []string // names the panel answers to, besides localhost; any other Host header is refused
 	// HostsFile lists more such names, one per line. It is read while the panel runs, so a name added by the SSL page is
 	// accepted at once.
-	HostsFile  string
-	Secure     bool // the panel is reached over HTTPS: sets the Secure cookie flag and HSTS
-	TrustProxy bool // take the client address from X-Real-IP, which the local nginx sets
+	HostsFile      string
+	ProxyHostsFile string
+	Secure         bool // the panel is reached over HTTPS: sets the Secure cookie flag and HSTS
+	TrustProxy     bool // take the client address from X-Real-IP, which the local nginx sets
 	// Call sends a request to the root helper. The web side has no other way to change anything.
 	Call func(ctl.Request) (ctl.Response, error)
 	// UserExists says whether the machine already has an account with that name; the system's user database when nil.
@@ -54,11 +55,20 @@ type Server struct {
 	MaxTerminals      int           // open terminals at once; 8 when 0
 	TermLog           func(event, site string, err error)
 	terms             atomic.Int32
+	snippetsMu        sync.Mutex
+	historyMu         sync.Mutex
+	insightRuns       atomic.Int32
 	// PMAPort is the port of the database browser (phpMyAdmin) on this machine, 0 when it is not installed. PMAKey is the
 	// key that its sign-on page proves itself with; the browser is off when the key is shorter than 32 bytes.
 	PMAPort int
 	PMAKey  []byte
 	tickets pmaTickets
+	// AdminerPort and AdminerKey are the same for Adminer, the web tool of PostgreSQL.
+	AdminerPort    int
+	AdminerKey     []byte
+	adminerTickets pmaTickets
+	adminerExpires sync.Map     // temporary role -> the moment it expires, from the open until the trade
+	pgSeen         atomic.Value // pgSeen: whether PostgreSQL was installed when last asked
 	// MaxUpload is the largest file the file manager takes in one upload; 1 GiB when 0.
 	MaxUpload int64
 	// FMRoot finds the home directory the file manager works in; the SFTP session's start directory when nil.
@@ -80,7 +90,11 @@ type Server struct {
 	// NotifySocket is the socket of the mpn-notify service, which takes the reports of other machines when this panel is the hub of the
 	// Telegram alerts; "" switches /_notify/ off.
 	NotifySocket string
-	cf           cfCache // what the name servers of mail domains said, for ten minutes
+	// UsersFile is the file of the delegated accounts (see webauth.LoadUsers). "" switches delegated accounts off entirely.
+	UsersFile string
+	// Updates looks for new releases by itself; nil switches the notice and the changelog off.
+	Updates *UpdateChecker
+	cf      cfCache // what the name servers of mail domains said, for ten minutes
 
 	flashMu   sync.Mutex
 	flash     map[string]*result
@@ -89,8 +103,19 @@ type Server struct {
 
 const maxBody = 64 << 10
 
+// routeMux is what the route registrars need: *http.ServeMux, or a recorder in tests that lists every pattern.
+type routeMux interface {
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.routes(mux)
+	return s.guard(mux)
+}
+
+// routes registers every address of the panel. Each authenticated one must also have a rule in accessRules (access.go).
+func (s *Server) routes(mux routeMux) {
 	mux.HandleFunc("GET /language/{language}", s.changeLanguage)
 	s.setupPages(mux)
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
@@ -102,7 +127,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /login", s.login)
 	s.settingsPages(mux)
+	s.usersPages(mux)
 	mux.HandleFunc("POST /logout", s.auth(s.logout))
+	mux.HandleFunc("GET /dashboard", s.auth(s.dashboardPage))
 	mux.HandleFunc("GET /{$}", s.auth(s.sitesPage))
 	s.sitePages(mux)
 	s.dbPages(mux)
@@ -115,7 +142,12 @@ func (s *Server) Handler() http.Handler {
 	s.notifyHubRoutes(mux)
 	s.notifyPages(mux)
 	s.servicesPages(mux)
+	s.dnsPages(mux)
+	s.insightPages(mux)
+	s.dbSettingsPages(mux)
 	s.pmaRoutes(mux)
+	s.adminerRoutes(mux)
+	s.cacheRoutes(mux)
 	s.backupPages(mux)
 	s.sitePagesOfOne(mux)
 	s.terminalPages(mux)
@@ -123,7 +155,6 @@ func (s *Server) Handler() http.Handler {
 	s.assetRoutes(mux)
 	mux.HandleFunc("GET /result", s.auth(s.resultPage))
 	mux.HandleFunc("GET /", s.notFound) // every address no other route owns
-	return s.guard(mux)
 }
 
 // guard runs before every handler: it refuses a Host header the panel does not own (which stops DNS rebinding), refuses
@@ -179,9 +210,11 @@ func (s *Server) hostOK(hostport string) bool {
 			return true
 		}
 	}
-	for _, x := range s.fileHosts() {
-		if host == x {
-			return true
+	for _, path := range []string{s.HostsFile, s.ProxyHostsFile} {
+		for _, name := range readHostNames(path) {
+			if host == name {
+				return true
+			}
 		}
 	}
 	return false
@@ -249,6 +282,10 @@ func (s *Server) auth(h func(http.ResponseWriter, *http.Request, webauth.Session
 			http.Error(w, "invalid form token; go back, reload the page and try again", http.StatusForbidden)
 			return
 		}
+		if !s.allowed(r, ss) {
+			s.deny(w, r, ss)
+			return
+		}
 		h(w, r, ss)
 	}
 }
@@ -268,10 +305,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	user, pw := r.PostFormValue("user"), r.PostFormValue("password")
 	acct, err := s.Account()
+	// Exactly one password check runs per attempt: against the delegated user's hash when the name is one, else against the
+	// administrator's. A disabled delegated user fails after the same check, so the time does not say the name exists.
 	good := false
+	signedAs := acct // the account whose second factor applies
 	if err == nil && len(user) <= 64 && len(pw) <= 256 {
 		var busy error
-		if good, busy = acct.CheckLimited(user, pw); busy != nil {
+		if du, found := s.userRecord(user); found {
+			good, busy = webauth.Account{User: du.Name, Hash: du.Hash}.CheckLimited(user, pw)
+			good = good && !du.Disabled
+			signedAs = du.Account()
+		} else {
+			good, busy = acct.CheckLimited(user, pw)
+		}
+		if busy != nil {
 			locked(2 * time.Second)
 			return
 		}
@@ -283,13 +330,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.render(w, http.StatusUnauthorized, view{Page: "login", Error: T("login.wrong")})
 		return
 	}
-	if acct.TOTP != "" { // the password is right; the code of the app is still to come
-		s.render(w, http.StatusOK, view{Page: "login", Need2FA: true, Pending: s.twofa.newLogin(acct.User)})
+	remember := r.PostFormValue("remember") == "1"
+	if signedAs.TOTP != "" { // the password is right; the code of the app is still to come
+		s.render(w, http.StatusOK, view{Page: "login", Need2FA: true, Pending: s.twofa.newLogin(signedAs.User, remember)})
 		return
 	}
-	s.note(r, "login.ok", "", "user="+acct.User, false)
+	s.note(r, "login.ok", "", "user="+signedAs.User, false)
 	s.Throttle.Reset(key)
-	s.startSession(w, r, acct.User)
+	s.startSession(w, r, signedAs.User, remember)
 }
 
 // notFound answers an address the panel does not have with a page of its own. It is the same page for a signed-in person and for a
@@ -298,14 +346,23 @@ func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
 	s.render(w, http.StatusNotFound, view{Page: "notfound"})
 }
 
-// startSession signs the browser in: a new session, and its cookie.
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user string) {
+// startSession signs the browser in: a new session, and its cookie. A remembered browser gets a cookie that outlives it, so the next
+// visit within 30 days needs neither the password nor the code; any other cookie ends when the browser closes.
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user string, remember bool) {
 	if c, err := r.Cookie(s.cookieName()); err == nil {
 		s.Sessions.Delete(c.Value) // a login never reuses an older session
 	}
-	tok, _ := s.Sessions.Create(user)
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: tok, Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteStrictMode})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	tok, sess := s.Sessions.Create(user, remember)
+	c := &http.Cookie{Name: s.cookieName(), Value: tok, Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteStrictMode}
+	if d := s.Sessions.Lifetime(sess); d > 0 {
+		c.MaxAge = int(d.Seconds())
+	}
+	http.SetCookie(w, c)
+	destination := "/"
+	if s.isAdmin(sess) {
+		destination = "/dashboard"
+	}
+	http.Redirect(w, r, destination, http.StatusSeeOther)
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, ss webauth.Session) {
@@ -318,9 +375,11 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, ss webauth.Sessi
 }
 
 type view struct {
+	ChangeKind                                  string
 	Page, User, CSRF, Error, Title, Nav, Kind   string
 	SetupLocked                                 bool // the setup page was opened without the key of the setup link
 	Sites                                       []siteRow
+	SiteQuery                                   string
 	Kinds                                       []string
 	Reserved                                    string
 	Password                                    string
@@ -330,48 +389,79 @@ type view struct {
 	PMA                                         bool      // the database browser is installed: show its button
 	Over                                        *overview // the overview tab of a site: its state and its settings
 	PMALink, PMAName                            string    // where the interstitial page leads, and the database it opens
+	PMATool                                     string    // the tool that page opens: "" for phpMyAdmin, "Adminer"
+	Adminer                                     bool      // Adminer is installed: show its button for PostgreSQL databases
+	PostgresOn                                  bool      // PostgreSQL is installed: offer it when a database is added
+	Caches                                      []cacheRow
 	EditMtime                                   int64
 	CRLF, Cut                                   bool
 	Notice                                      *result
+	UpNotice                                    *updateNotice // a newer release exists: the notice at the corner of every page
+	Up                                          *updatePageView
 	Files                                       []fileRow
 	Crumbs                                      []crumb
 	Parent                                      string
 	Site                                        siteRow
-	Tab                                         string
-	SSHEnabled                                  bool
-	KeyStatus                                   string
-	SSHHost                                     string
-	ServerIP                                    string // shown in the header of a site
-	Dom                                         *domainView
-	SSL                                         *sslView
-	VH                                          *vhostView
-	Cron                                        *cronView
-	Log                                         *logView
-	Svc                                         *svcView
-	CF                                          *cfView
-	SM                                          *siteMailView
-	Settings                                    *settingsView
-	Need2FA                                     bool   // the sign-in page asks for the code of the app
-	Pending                                     string // the sign-in that waits for it
-	FW                                          *fwView
-	Audit                                       *auditView
-	Notify                                      *notifyView
-	Sec                                         *secView
-	Mail                                        *mailView
-	Cloud                                       *cloudView
-	CloudList                                   *cloudListView
-	WP                                          *wpView
-	Apps                                        []appOption
-	Locales                                     []string
-	Mon                                         *monView
-	DBs                                         []dbRow
-	Backups                                     []backupRow
-	SiteNames                                   []string
-	PHPVersions                                 []string
-	NodeVersions                                []string
-	Result                                      *result
-	Confirm                                     *confirm
-	Foot                                        *footerView
+	// Can tells a template whether the signed-in user holds at least the named role on the page's website ("view", "manage",
+	// "full"). It only hides controls; the route rules are what refuse a request.
+	Can func(role string) bool
+	// Admin is true for the administrator's account. It hides server-wide controls on pages that have no website.
+	Admin                                      bool
+	Tab                                        string
+	TerminalHistory                            []terminalHistoryRow
+	InsightKeyEditable, InsightKeySet          bool
+	InsightTargets                             []insightTarget
+	InsightTarget                              insightTarget
+	Insights                                   *siteInsights
+	SpeedProbe                                 *speedProbe
+	SpeedRegions                               []speedRegion
+	SpeedRan, SpeedMobile, SpeedCanRun         bool
+	SpeedGoogle, SpeedGlobal, SpeedRegionError bool
+	LocalDNS                                   *localDNSView
+	CloudflareDNS                              *siteCloudflareDNS
+	SSHEnabled                                 bool
+	KeyStatus                                  string
+	SSHHost                                    string
+	ServerIP                                   string // shown in the header of a site
+	Dom                                        *domainView
+	SSL                                        *sslView
+	VH                                         *vhostView
+	Cron                                       *cronView
+	Bg                                         *bgView
+	PM2                                        *pm2View
+	Deploy                                     *deployView
+	Log                                        *logView
+	Svc                                        *svcView
+	CF                                         *cfView
+	SM                                         *siteMailView
+	Settings                                   *settingsView
+	Users                                      *usersView
+	Need2FA                                    bool   // the sign-in page asks for the code of the app
+	Pending                                    string // the sign-in that waits for it
+	FW                                         *fwView
+	Audit                                      *auditView
+	Notify                                     *notifyView
+	Sec                                        *secView
+	Mail                                       *mailView
+	Cloud                                      *cloudView
+	CloudList                                  *cloudListView
+	WP                                         *wpView
+	Apps                                       []appOption
+	Locales                                    []string
+	Mon                                        *monView
+	DBs                                        []dbRow
+	DBRemote                                   *dbRemote
+	DBSet                                      *dbSetView
+	Backups                                    []backupRow
+	BackupKeep                                 int  // how many backups of the site are kept
+	BackupLocal                                int  // how many of them stay on this server
+	BackupCloud                                bool // the copy off the server is on, so the number on this server can be lower
+	SiteNames                                  []string
+	PHPVersions                                []string
+	NodeVersions                               []string
+	Result                                     *result
+	Confirm                                    *confirm
+	Foot                                       *footerView
 }
 
 func (s *Server) render(w http.ResponseWriter, status int, v view) {
@@ -384,6 +474,8 @@ func (s *Server) render(w http.ResponseWriter, status int, v view) {
 // handler, which stops at its own limit, and the text of the editor may be as large as the largest file it opens.
 func bodyLimit(p string) int64 {
 	switch {
+	case strings.HasPrefix(p, "/sites/") && strings.HasSuffix(p, "/email/box/import"):
+		return 272 << 10
 	case strings.HasPrefix(p, "/sites/") && strings.HasSuffix(p, "/files/upload"):
 		return 0
 	case strings.HasPrefix(p, "/sites/") && strings.HasSuffix(p, "/files/save"):

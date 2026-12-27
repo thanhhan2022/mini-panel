@@ -4,10 +4,10 @@
 
 <p align="center">
 A lightweight hosting control panel for small VPS, written in Go. One binary, runs well on 1 vCPU / 1 GB RAM.<br>
-<a href="https://mpanel.biz">mpanel.biz</a> · <a href="https://mpanel.biz/install/">Install</a> · <a href="https://github.com/marixdev/mini-panel/releases">Releases</a>
+<a href="https://mpanel.biz">mpanel.biz</a> · <a href="https://mpanel.biz/install/">Install</a> · <a href="https://github.com/marixdev/mini-panel/releases">Releases</a> · <a href="https://demo.mpanel.biz">Demo</a> · <a href="https://t.me/minipanelbiz">Telegram</a>
 </p>
 
-<p align="center"><b>English</b> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh.md">简体中文</a></p>
+<p align="center"><b>English</b> · <a href="translations/README.vi.md">Tiếng Việt</a> · <a href="translations/README.zh.md">简体中文</a> · <a href="translations/README.ja.md">日本語</a> · <a href="translations/README.ko.md">한국어</a> · <a href="translations/README.de.md">Deutsch</a> · <a href="translations/README.fr.md">Français</a> · <a href="translations/README.es.md">Español</a> · <a href="translations/README.pt.md">Português (Brasil)</a> · <a href="translations/README.id.md">Bahasa Indonesia</a> · <a href="translations/README.ru.md">Русский</a> · <a href="translations/README.tr.md">Türkçe</a> · <a href="translations/README.th.md">ไทย</a> · <a href="translations/README.fil.md">Filipino</a></p>
 
 ---
 
@@ -29,16 +29,18 @@ Options: `MPN_VERSION=1.0.2` installs a fixed version, `MPN_PANEL_PORT=2610` cha
 
 ## Features
 
-- **Websites:** PHP 7.0 to 8.5 (one PHP-FPM pool per site), Node.js 18 to 24, Python, static sites and reverse proxies. Each site has its own system account, domain, SSH/SFTP, file manager, web terminal, cron, logs and an editable vHost (checked with `nginx -t` before it is loaded).
+- **Websites:** PHP 5.6 and 7.0 to 8.5 (one PHP-FPM pool per site), Node.js 18 to 24, Python, static sites and reverse proxies. Each site has its own system account, domain, SSH/SFTP, file manager, web terminal, cron, logs and an editable vHost (checked with `nginx -t` before it is loaded).
 - **App installer:** WordPress, Laravel, CodeIgniter 4, CakePHP, Yii 2, plus a WordPress manager (updates, plugins, themes).
 - **SSL:** Let's Encrypt with a DNS check first and automatic renewal, custom certificates, CSR generation. The panel has its own certificate as well.
 - **Databases:** MariaDB or MySQL, one user per database, phpMyAdmin that signs in with a temporary account.
 - **Email** (off by default): Postfix, Dovecot, OpenDKIM. Domains, mailboxes and aliases are managed inside each website, with ready MX/SPF/DKIM/DMARC records that can be added straight to Cloudflare. The [mpn-mail](https://github.com/marixdev/mpn-mail) web mail exits when nobody uses it.
+
+  Open **Website → Email**. The new mailbox form starts with a generated password you can replace. To create up to 50 mailboxes at once, upload a UTF-8 CSV, an Excel `.xlsx` workbook, or a UTF-8 TXT file (maximum 256 KiB). CSV and the first worksheet in Excel use `address,password,quota_mb` in that order. TXT uses one address per line. Use full addresses for the website’s mail domain or local names such as `support`. Leave the password blank to generate one. Copy generated passwords from the result before leaving the page.
 - **Backups:** nightly, 7 kept, restore from the interface, copied off-site through rclone to Google Drive, S3 (Cloudflare R2, AWS, Wasabi), Backblaze B2, SFTP, WebDAV or FTP. Each MANIFEST is signed with the machine's own key.
 - **Security:** an nftables firewall that cannot lock out SSH or the panel port, ModSecurity with OWASP CRS, fail2ban, two-factor sign-in (TOTP), visitors' real addresses behind Cloudflare.
 - **Monitoring:** CPU, memory, load, network, disk and service status over 24 hours.
 - **Updates:** from **Update** in the main menu or `mpn update -apply`; a release is installed only when its signature matches the key built into the program.
-- **Interface** in English, Vietnamese and Simplified Chinese, light and dark.
+- **Interface** in 14 languages (English, Vietnamese, Simplified Chinese, Japanese, Korean, German, French, Spanish, Brazilian Portuguese, Indonesian, Russian, Turkish, Thai, Filipino), light and dark.
 
 ## How it works
 
@@ -57,7 +59,7 @@ The panel downloads these components from their releases and checks the SHA-256 
 | Repository | Used by the panel for | Pinned in |
 |---|---|---|
 | [marixdev/mpn-mail](https://github.com/marixdev/mpn-mail) | Web mail at `/webmail/` (a customised lilmail) | `internal/mail/webmail.go` |
-| [marixdev/mpn-packages](https://github.com/marixdev/mpn-packages) | PageSpeed and ModSecurity modules built for nginx 1.30.7; PHP 7.0 to 7.3 and the OWASP CRS for AlmaLinux, Rocky Linux, CentOS Stream | `internal/installer/nginx.go`, `internal/installer/el.go` |
+| [marixdev/mpn-packages](https://github.com/marixdev/mpn-packages) | PageSpeed and ModSecurity modules built for nginx 1.30.7; PHP 5.6 and 7.0 to 7.3 and the OWASP CRS for AlmaLinux, Rocky Linux, CentOS Stream | `internal/installer/nginx.go`, `internal/installer/el.go` |
 
 ## Command line
 

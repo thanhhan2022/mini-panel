@@ -2,7 +2,214 @@
 
 All notable changes to Mini Panel are recorded here. Version numbers follow [Semantic Versioning](https://semver.org/).
 
-Translations: [Tiếng Việt](CHANGELOG.vi.md) · [中文](CHANGELOG.zh.md).
+Translations: **English** · [Tiếng Việt](translations/CHANGELOG.vi.md) · [简体中文](translations/CHANGELOG.zh.md) · [日本語](translations/CHANGELOG.ja.md) · [한국어](translations/CHANGELOG.ko.md) · [Deutsch](translations/CHANGELOG.de.md) · [Français](translations/CHANGELOG.fr.md) · [Español](translations/CHANGELOG.es.md) · [Português (Brasil)](translations/CHANGELOG.pt.md) · [Bahasa Indonesia](translations/CHANGELOG.id.md) · [Русский](translations/CHANGELOG.ru.md) · [Türkçe](translations/CHANGELOG.tr.md) · [ไทย](translations/CHANGELOG.th.md) · [Filipino](translations/CHANGELOG.fil.md)
+
+## [Unreleased]
+
+## [1.4.0] - 2026-12-23
+
+### Added
+
+- Add optional authoritative BIND9 DNS with primary and secondary zones. The DNS menu keeps Cloudflare and Local DNS in separate tabs. A separate DNS agent supports Debian and RHEL-family secondary servers without the web panel.
+- Install and enroll secondary DNS agents from the panel over SSH with host fingerprint confirmation and live progress. Check secondary synchronization by comparing the authoritative SOA serials.
+- Improve Local DNS zone lists and record management on mobile.
+
+## [1.3.9] - 2026-12-20
+
+### Added
+
+- Administrators can change an existing website between any supported type from Overview. Mini Panel keeps the site account and data and restores the previous configuration if the conversion fails.
+
+## [1.3.8] - 2026-12-14
+
+### Added
+
+- Add a Go / Linux binary website type with a systemd service and an nginx reverse proxy.
+
+### Security
+
+- Update Go and runtime dependencies to patched releases.
+
+## [1.3.7] - 2026-12-12
+
+### Fixed
+
+- Translate Cloudflare DNS setup and Website Speed Test across all panel languages.
+
+## [1.3.6] - 2026-12-11
+
+### Added
+
+- Add saved commands and administrator-only command history to the website Terminal. History is retained for up to 72 hours.
+- Add shared Cloudflare DNS management, domain registration lookups, and domain expiry warnings in the panel and over Telegram.
+- Add Website Speed Test with server timings, optional CheckHost and Google PageSpeed Insights, and CSV and HTML exports.
+
+### Fixed
+
+- Show all Lighthouse scores correctly, including zero, and align the speed test and command history pages with the Mini Panel interface.
+
+## [1.3.5] - 2026-12-10
+
+### Added
+
+- Introduce the V2 panel interface with responsive navigation, a fixed header and footer, keyboard shortcuts, and service and distribution logos.
+- Show recent Activity entries in the header notification menu.
+- Add panel hostnames for Cloudflare Tunnel and reverse proxies independently of certificate installation.
+- Offer Cloudflare DNS-01 for panel certificate issuance and renewal, with opt-in restoration of visitor IP addresses for trusted Cloudflare and loopback connections.
+
+### Fixed
+
+- Clarify the custom certificate option for Cloudflare Origin CA and private CA chains.
+- Keep website management and database installation controls accessible on mobile.
+
+## [1.3.4] - 2026-12-08
+
+### Fixed
+
+- Fix HTTPS certificate setup when nginx loads the mail autoconfiguration route for the primary hostname or its www alias.
+- Use a per-server HTTP/2 directive and consistent TLS listener options in generated nginx configuration.
+
+## [1.3.3] - 2026-12-07
+
+### Added
+
+- Offer 14 interface languages in Mini Panel and Webmail.
+- Add an HTTPS discovery endpoint for MPN Mail on Android and link to the latest Android APK from the Webmail section.
+
+### Updated
+
+- Bundle Webmail 1.0.6 with six additional interface languages.
+
+### Changed
+
+- The Email page gives MPN Mail for Android its own section, above Webmail, with a download button, a QR code for phones and the setup steps.
+- The README and this changelog are available in all 14 interface languages. Translations are in the `translations/` folder.
+- The Update page shows release notes in the panel's language, falling back to English.
+
+## [1.3.2] - 2026-12-07
+
+### Fixed
+
+- Fix unresponsive controls and uneven touch targets in the mobile Webmail composer, and refresh the language selector.
+- Mail DNS guidance includes the server's single public IPv4 address in the sender domain's SPF record and provides an SPF record for a separate SMTP HELO name.
+- Webmail closes the composer after sending, keeps the draft if sending fails, and opens Sent and other folders at their own URLs.
+
+### Added
+
+- Webmail has a refreshed sign-in page, inbox and composer.
+- Choose Vietnamese, English or Simplified Chinese from the Webmail sign-in screen or mailbox.
+- The Webmail sign-in footer displays the Mini Panel copyright.
+
+## [1.3.1] - 2026-12-06
+
+### Added
+
+- A Deployment tab for static HTTPS sites on Debian and Ubuntu. Upload a verified ZIP from CI with a per-site token, switch live builds atomically, and roll back to the previous build.
+- A PM2 tab for discovering and managing existing Node.js processes owned by the website account.
+- Fixed enabling per-site webmail on Apache hybrid sites by reloading only Nginx.
+- Mailbox creation suggests a strong password. Import up to 50 mailboxes at a time from CSV, Excel XLSX or plain-text address lists.
+- Fixed the mobile mailbox creation layout and removed the duplicated MB unit from the quota label.
+- Static Deployment also supports EL9 and EL10. Upload, HTTPS delivery, rollback, and service restart were verified on AlmaLinux 9 and 10 with SELinux Enforcing.
+
+## [1.3.0] - 2026-12-06
+
+### Fixed
+
+- Fixed Let’s Encrypt HTTP-01 returning 403 when the Nginx worker could not traverse the panel state directory. This applies to Nginx and Apache hybrid websites and repairs affected installations on the next certificate request or renewal.
+
+## [1.2.9] - 2026-12-06
+
+### Added
+
+- **30-day server monitoring history.** The monitoring charts now offer 1 hour, 6 hours, 24 hours, 7 days and 30 days. Samples are collected every 30 seconds; the latest 24 hours keep full detail, while older history is stored as 5-minute averages to limit disk use.
+
+### Changed
+
+- **Chinese welcome page.** The redesigned welcome page now supports Simplified Chinese, including browser-language detection and the language switcher.
+
+- **New welcome page.** Every new website gets a redesigned welcome page in Vietnamese and English that shows the file serving it, the runtime version and next steps for that type of website.
+- **Node.js and Python websites get their welcome page as real code.** The start file is now a readable `.js`/`.cjs`/`.mjs` (ES module for `.mjs`) or `.py` server with the page inside it, instead of an HTML page packed into one line. This also fixes the literal `{{FILE}}` that showed on the old Node.js page.
+
+### Fixed
+
+- **Install on Ubuntu 26.04 with older CPUs.** nginx.org builds its Ubuntu 26.04 nginx for x86-64-v3, so on a VPS whose CPU has no AVX2 the install stopped at `nginx: CPU ISA level is lower than required`. On such a CPU the installer now uses the Ubuntu 24.04 build of the same nginx 1.30.7, which runs on any x86-64 CPU and loads the same PageSpeed and ModSecurity modules.
+
+## [1.2.8] - 2026-12-06
+
+### Added
+
+- **Apache hybrid for PHP websites.** Choose the PHP web server in each website's settings. Apache supports a restricted set of `.htaccess` rules and runs per site with its own PHP-FPM socket and private network namespace. Nginx still handles public requests, TLS and ACME. Apache hybrid supports Debian/Ubuntu and EL9/EL10, with SELinux Enforcing verified on AlmaLinux 9 and 10.
+- **Apache status in Services.** See each Apache website's backend and front socket status and open its settings from the list.
+
+### Fixed
+
+- The website overview checks the correct PHP-FPM socket for Apache and reports the state of the Apache service and front socket.
+- Backend switches use separate PHP-FPM sockets to keep permissions correct when switching between Apache and nginx. Backups record when the site requires Apache.
+
+## [1.2.7] - 2026-12-05
+
+### Added
+
+- **Malware scan (YARA).** A new section on the Security page looks through the PHP and JavaScript files of every website for the shapes of webshells and backdoors (eval of decoded payloads, commands taken from the request, known webshells, shells and miners in Node.js). It installs `yara` when turned on, scans every night at the lowest priority (a quarter of one core, idle disk), skips `node_modules`, `vendor` and files over 2 MB, and reads again only files that are new or changed. It only reports: nothing is deleted or changed, and a finding can be set aside. `mpn scan status|enable|disable|run|ignore` does the same from SSH.
+- **PostgreSQL.** The Services page installs PostgreSQL from the PGDG repositories in the major version you choose, beside MariaDB or MySQL. A new database says which server it lives on; this cannot be changed later. The server listens on the loopback addresses only and takes SCRAM passwords. Backups dump and restore PostgreSQL databases with `pg_dump` and `psql`.
+- **Adminer for PostgreSQL.** The Adminer button on a website's Databases tab opens Adminer 6.3.2 signed in with a temporary role for that one database, which expires after 30 minutes or at sign-out. Adminer's own login form is off. It uses the Mini Panel theme, also used for phpMyAdmin (which gets it with a light and dark switch too), with the Mini Panel mark and a light and dark switch.
+- **phpMyAdmin in the Harbor theme.** phpMyAdmin has a new look made for the panel (Harbor: blue and ink with an orange accent, a dark side tree, flat tables and forms, Lucide icons, Geist type served by the panel itself) with a light and dark switch at the top right, which remembers the choice in the browser. phpMyAdmin has no remove button: it goes with the database server. `mpn panel migrate` also writes the theme again when the panel is already up to date. `mpn panel migrate` installs it on existing servers.
+- **Redis and Memcached per website.** The Services page installs the programs; each website turns on its own server on its Overview tab, run as the website's account on a socket only that website can open, with the memory you choose (16 to 2048 MB). The memory counts against the share of background services.
+- **Uninstall.** Settings and `mpn uninstall -mode backup|all` remove the panel and everything it installed. In backup mode every website is backed up to `/root/mpn-backups-<time>` first, and a failed backup stops the uninstall before anything is deleted.
+
+### Changed
+
+- PHP 7.3 and older can be installed on a machine with MySQL 8. The install turns on the old password plugin of MySQL (in `99-mpn_legacy.cnf`) and restarts MySQL; if MySQL does not start with it, the file is taken away and MySQL is started again. Database users made before that keep the stronger login: set their password again on the Databases tab (or `mpn db passwd`), which moves them to the old plugin. The Services page says so above the PHP versions.
+- From a tablet up, the main menu wraps to a second row instead of hiding links past the right edge.
+- From a tablet up, the footer stays at the bottom of the screen while the page scrolls, as the header stays at the top. The new-release notice sits above it.
+
+## [1.2.6] - 2026-12-01
+
+### Added
+
+- **Sign in to storage through the browser.** Dropbox, OneDrive, Box, pCloud, Google Drive (rclone token) and the other storage that signs in through a browser no longer need `rclone authorize` on your own computer. The Backups tab shows a sign-in link; after you allow access, paste the address (or the code) the storage gives back and the panel connects and tests it. "Use your own app" takes your own client ID and secret, which is better than the app every rclone user shares. A token made with `rclone authorize` can still be pasted. A sign-in left half-done can be cancelled and expires by itself.
+- **Backups kept on this server.** With off-site copying on, the Backups tab has a second number, *Kept on this server*, from 0 to the number kept in the storage. Backups beyond it are deleted from the server once the copy of each one in the storage is checked in full; one that cannot be checked stays. Saving the number starts a copy at once, so the older backups go within minutes and not at the next night. `mpn backup local -site NAME -n 2 -apply` does the same over SSH.
+- **Memory share of background services.** All background services of all websites together may use at most 40% of the server's memory (`mpn bg limit -percent 10..90` changes it), so the database and the websites keep the rest. A service without a limit of its own gets a quarter of that share, and the Background tab shows it as "(default)".
+
+### Changed
+
+- The installer at `mpanel.biz/install.sh` trusts `SHA256SUMS` only after its minisign signature is checked with the release key, with `openssl` and nothing downloaded. A missing or wrong signature stops the install and nothing is installed; there is no fallback to the checksum alone.
+- The Backups tab shows the two numbers as rows with the field and the Save button on the right.
+
+### Upgrade notes
+
+- Existing background services keep their unit files until they are written again. Run `mpn bg sync -all` once after updating (or change a service in the Background tab) so that those without a limit get the default of the share above.
+
+## [1.2.5] - 2026-11-27
+
+### Added
+
+- **Site users.** The administrator can make accounts that reach only chosen websites, each with a role: *view* sees a website's pages, files, backups and activity; *manage* also changes files, databases, cron jobs, background services, WordPress and email; *full* also changes SSL, the vhost, SSH and the terminal, and restores backups. Users and access (`/users`) creates them, sets their websites and roles, resets a password, disables, removes or turns off 2FA. Pages and buttons a user cannot use are hidden, and the panel refuses the request anyway. A site user has their own 2FA and changes their own password in Settings; the server's settings stay the administrator's. phpMyAdmin is open to a site user only when the administrator allows it and the user can manage the website that owns the database; a phpMyAdmin window already open keeps working until its temporary database user expires, 30 minutes after it was opened. Activity shows a site user only the events of their websites. `mpn web user-off NAME` disables one from SSH.
+- **Background services.** A PHP, Node.js or Python website can run up to 10 long-running commands of its own, such as a queue worker or a bot, as systemd services under the site's account (Background tab, or `mpn bg`). Each can be turned on and off, restarted and given a memory limit, and the tab shows whether it is running. They are written again when the site's PHP, Node.js or Python version changes, and removed with the site. `mpn bg sync -site NAME` (or `-all`) writes every service again from the database and removes what is left over.
+- **Rescue menu.** `sudo mpn` at a terminal shows the commands for getting back in: reset the admin password, turn off 2FA, disable a site user, make a new setup link, turn off the panel's certificate, show or cancel a port change, unban an address, turn the firewall off, and restart the panel. Each asks before it changes anything and prints the command it runs. In a script or a pipe, `mpn` prints its usage as before.
+
+## [1.2.4] - 2026-11-25
+
+### Added
+
+- **Update notices.** The panel looks for a new release by itself, 30 seconds after it starts and then every 6 hours, and keeps what it found across restarts. When one exists, the Update page shows the changelog of every release after the one that runs, in the panel's language, with a button that installs it; every other page shows a notice in the lower right corner that leads there. Once the program runs the release, the notice goes away. The × on the notice hides it in that browser until the next release. "Check now" asks GitHub at once.
+- **PHP 5.6**, for old sites that cannot move yet. On Debian and Ubuntu it comes from Sury (`php5.6-*`, which Sury still patches); on AlmaLinux, Rocky Linux and CentOS Stream 9 and 10 from [mpn-packages](https://github.com/marixdev/mpn-packages/releases/tag/el-r3), built with OpenSSL 1.0.2u linked in privately. It has mysqli, PDO and the old `mysql_*` functions, opcache, gd, curl, mbstring, xml and zip. PHP itself has made no security fix for 5.6 since January 2019: use it only for a site that cannot run on 7.4 or newer.
+- **Database remote access.** A database can be reached from chosen addresses on port 3306 (Databases › Remote access). The server listens on every address only while some database allows one; the firewall opens 3306 to those addresses alone, and the user made for them has the rights on that database only. Changing the password changes it for every address. `mpn db remote` does the same from SSH.
+- **Database server settings.** Services › Database › Settings changes `max_connections`, the buffer pool, the packet size, timeouts and a few other values, each within a checked range. The server is restarted with the new file; when it does not start, the previous file is put back and the server started with it.
+- **SSL through Cloudflare DNS.** A site behind the Cloudflare proxy (orange cloud), or a name that does not point here yet, can get its certificate with a TXT record: give an API token with Zone:Read and DNS:Edit on the SSL tab. The token is kept for the renewals, readable by root only.
+- **Remember this browser.** The sign-in page can keep a browser signed in for 30 days. Sign-ins now outlive a restart or an update of the panel. Settings shows how many browsers are signed in and signs out all the others; a new password signs out every browser, `mpn web passwd` included.
+- **Number of backups kept.** The Backups tab of a website sets how many backups are kept, from 1 to 365 (7 until it is changed). The nightly backup, a backup made by hand and the copy to the storage all keep that many; a smaller number deletes the older backups of the site at once. `mpn backup keep -site NAME -n 3 -apply` does the same over SSH.
+
+### Fixed
+
+- The install stopped at the swap step with "fallocate failed: Text file busy" on machines whose provider made a `/swapfile` and already uses it. The swap already there is now kept, and what is missing goes into a file of its own, `/swapfile-mpn`. On a filesystem without fallocate the file is written with dd.
+- Renewing a certificate failed for a site behind Cloudflare in "Full" mode with "Always use HTTPS": the authority follows the redirect to https, where the site sent every path, the challenge included, elsewhere. The https server now answers `/.well-known/acme-challenge/` itself, and the check before a request follows redirects on the same name as Let's Encrypt does.
+- The phpBB installer broke at the end with "The ../styles/prosilver/template directory does not exist": the panel removed `/install/` as soon as an administrator existed, while the installer was still running from it. It now waits until the installer has finished.
+- In the file editor, Ctrl+A outside the text and copying from a menu took only the lines on screen. They now take the whole file.
+
+### Upgrade notes
+
+- The first look for a release is made 30 seconds after the panel starts; until then the Update page says it has not looked yet.
 
 ## [1.2.3] - 2026-11-22
 
@@ -142,7 +349,7 @@ Translations: [Tiếng Việt](CHANGELOG.vi.md) · [中文](CHANGELOG.zh.md).
 
 - Web mail moves to [mpn-mail 1.0.1](https://github.com/marixdev/mpn-mail/releases/tag/v1.0.1), which has Chinese and follows the panel's language.
 - The descriptions of the PHP settings in the Overview tab now follow the selected language; before, they were always in Vietnamese.
-- The README is now also in English and Chinese ([README.zh.md](README.zh.md)), with a table of the companion repositories (mpn-mail, mpn-nginx-modules).
+- The README is now also in English and Chinese ([README.zh.md](translations/README.zh.md)), with a table of the companion repositories (mpn-mail, mpn-nginx-modules).
 
 ## [1.0.0] - 2026-11-12
 

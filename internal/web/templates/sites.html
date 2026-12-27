@@ -4,10 +4,10 @@
     <h1 class="h-page">{{T "sites.title"}}</h1>
     <p class="mt-1 text-sm text-muted-foreground">{{T "sites.sub"}}</p>
   </div>
-  <a class="btn-primary" href="/sites/new">
+  {{if .Admin}}<a class="btn-primary" href="/sites/new">
     <svg viewBox="0 0 24 24" class="size-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
     {{T "sites.new"}}
-  </a>
+  </a>{{end}}
 </div>
 {{if .Error}}
 <div role="alert" class="alert-error mb-6">
@@ -17,19 +17,20 @@
 {{end}}
 {{if .Sites}}
 <div class="table-wrap">
-  <table class="tbl">
-    <thead><tr><th>{{T "sites.col.name"}}</th><th>{{T "sites.col.type"}}</th><th class="hidden sm:table-cell">{{T "sites.col.hosts"}}</th><th class="hidden lg:table-cell">{{T "sites.col.detail"}}</th><th class="hidden sm:table-cell"></th></tr></thead>
+  <table class="tbl website-list">
+    <thead><tr><th>{{T "sites.col.name"}}</th><th>{{T "sites.col.type"}}</th><th class="hidden sm:table-cell">{{T "sites.col.hosts"}}</th><th class="hidden lg:table-cell">{{T "sites.col.detail"}}</th><th><span class="sr-only">{{T "sites.manage"}}</span></th></tr></thead>
     <tbody>
     {{range .Sites}}
       <tr>
-        <td class="font-medium"><a class="link break-all" href="/sites/{{.Name}}">{{.Name}}</a><div class="text-muted-foreground mt-0.5 text-xs font-normal sm:hidden">{{range $i, $h := .Hostnames}}{{if $i}}, {{end}}{{$h}}{{end}}</div></td>
+        <td class="font-medium"><a class="link break-all" href="/sites/{{.Name}}" data-panel-site="{{range .Hostnames}}{{.}} {{end}}">{{.Name}}</a><div class="text-muted-foreground mt-0.5 text-xs font-normal sm:hidden">{{range $i, $h := .Hostnames}}{{if $i}}, {{end}}{{$h}}{{end}}</div>
+        </td>
         <td><div class="flex flex-wrap gap-1"><span class="badge-gray">{{T (printf "kind.%s" .Kind)}}</span>{{if .TLS}}<span class="badge-teal">{{T "sites.https"}}</span>{{end}}</div></td>
         <td class="text-muted-foreground hidden sm:table-cell">{{range .Hostnames}}<div>{{.}}</div>{{end}}</td>
         <td class="text-muted-foreground hidden lg:table-cell">{{.Detail}}</td>
-        <td class="hidden sm:table-cell">
+        <td class="website-actions">
           <div class="flex items-center justify-end">
-            <a class="btn-secondary px-3 py-1.5" href="/sites/{{.Name}}">{{T "sites.manage"}}
-              <svg viewBox="0 0 20 20" class="ml-1.5 size-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h11M11 5l5 5-5 5"/></svg>
+            <a class="btn-secondary website-manage px-3 py-1.5" href="/sites/{{.Name}}">{{T "sites.manage"}}
+              <svg viewBox="0 0 20 20" class="hidden ml-1.5 size-4 sm:inline" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h11M11 5l5 5-5 5"/></svg>
             </a>
           </div>
         </td>
@@ -40,8 +41,9 @@
 </div>
 {{else if not .Error}}
 <div class="card p-10 text-center">
-  <p class="font-medium">{{T "sites.empty"}}</p>
-  <p class="hint">{{T "sites.empty.hint"}}</p>
+  {{if .SiteQuery}}<p class="font-medium">{{T "ui.search.empty"}}</p>
+  {{else}}<p class="font-medium">{{T "sites.empty"}}</p>
+  <p class="hint">{{T "sites.empty.hint"}}</p>{{end}}
 </div>
 {{end}}
 

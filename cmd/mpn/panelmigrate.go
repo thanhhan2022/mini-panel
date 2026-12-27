@@ -8,6 +8,7 @@ import (
 
 	"mpn/internal/distro"
 	"mpn/internal/installer"
+	"mpn/internal/mail"
 	"mpn/internal/osinfo"
 	"mpn/internal/store"
 )
@@ -30,8 +31,23 @@ func panelMigrate(st *store.Store, apply bool) {
 		return
 	}
 	fail(err)
+	fail(migrateHTTP2(st, apply))
+	if enabled, _ := st.Setting(settingWebmail, "off"); enabled == "on" && !webmailPrefixReady() {
+		plan := mail.WebmailUpgradePlan()
+		if apply {
+			fail(runPlanQuiet(plan))
+		} else {
+			fmt.Print(plan)
+		}
+	}
 	sock, _ := os.ReadFile(installer.SocketFile)
 	if migrated, ok := installer.MigrateWebUnit(string(unit)); ok && migrated == string(unit) && string(sock) == installer.SocketUnit() && panelConfOnSocket() && installer.SELinuxUpToDate() {
+		fail(migratePanelTunnel(apply))
+		// The files of the database browser (its theme among them) can differ even when the panel is already on its socket: a release that
+		// changes them must reach a machine that was set up by an earlier one.
+		if apply {
+			fail(syncFront(st))
+		}
 		fmt.Println("the panel already listens on its socket; nothing to do")
 		return
 	}

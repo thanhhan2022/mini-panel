@@ -36,14 +36,16 @@ type data struct {
 	CertDir     string
 	BodyMax     string // client_max_body_size of a PHP site: what PHP accepts, so the two agree
 	Timeout     int    // how long nginx waits for PHP, in seconds
+	Discovery   string
+	Autoconfig  string // HTTPS-only Thunderbird account discovery.
 	Webmail     string // the locations of the web mail, when the site has it and serves over SSL
 	AllNames    string // every name of the site, for the 443 server of a site without a certificate
 	DefaultCert string
 }
 
 // What a site serves. It appears once for HTTP and once for HTTPS when both serve it.
-// The 443 listener uses "ssl http2" because the separate "http2 on;" directive needs nginx 1.25.1 or newer.
-var tpl = template.Must(template.New("vhost").Parse(`{{define "body"}}
+// Keep transport options consistent across shared HTTPS listeners. HTTP/2 is enabled per server.
+var tpl = template.Must(template.New("vhost").Funcs(template.FuncMap{"apacheSocket": site.ApacheSocket}).Parse(`{{define "body"}}
     root {{.Site.Root}};
     access_log /var/log/mpn/sites/{{.Site.Name}}/access.log;
     error_log /var/log/mpn/sites/{{.Site.Name}}/error.log;
@@ -57,7 +59,24 @@ var tpl = template.Must(template.New("vhost").Parse(`{{define "body"}}
 {{- end}}
 {{- if eq .Site.Kind "static"}}
     index index.html;
-    location / { try_files $uri $uri/ =404; }
+    set $mpn_static_root {{.Site.Root}};
+    if (-d /var/lib/mpn-deploy/{{.Site.Name}}/active/root) {
+        set $mpn_static_root /var/lib/mpn-deploy/{{.Site.Name}}/active/root;
+    }
+    open_file_cache off;
+    location / { try_files $uri $uri/ =404; root $mpn_static_root; }
+{{- else if .Site.Apache}}
+    client_max_body_size {{.BodyMax}};
+    location / {
+        proxy_pass http://unix:{{.Site.Name | apacheSocket}}:;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_read_timeout {{.Timeout}}s;
+    }
 {{- else if and (eq .Site.Kind "php") (eq .Site.App "phpbb")}}
     index index.php index.html index.htm;
     client_max_body_size {{.BodyMax}};
@@ -116,8 +135,9 @@ var tpl = template.Must(template.New("vhost").Parse(`{{define "body"}}
             fastcgi_read_timeout {{.Timeout}}s;
 {{- end}}
 {{define "ssl"}}
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
     ssl_certificate {{.CertDir}}/fullchain.pem;
     ssl_certificate_key {{.CertDir}}/privkey.pem;
 {{- end}}
@@ -138,18 +158,26 @@ server {
 server {
 {{- template "ssl" .}}
     server_name {{.Names}};
+{{.Autoconfig}}
+{{- if eq .Site.Kind "static"}}
+    include /etc/mpn/deploy-nginx/{{.Site.Name}}/*.conf;
+{{- end}}
+    # Behind a proxy that reaches this machine over https (Cloudflare in "Full" mode), the renewal asks here.
+    location /.well-known/acme-challenge/ { root /var/lib/mpn/acme; }
 {{- template "body" .}}
 }
 {{- end}}
 {{- if not .TLS}}
 
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
     ssl_certificate {{.DefaultCert}}/fullchain.pem;
     ssl_certificate_key {{.DefaultCert}}/privkey.pem;
     server_name {{.AllNames}};
-    return 302 http://$host$request_uri;
+    location /.well-known/acme-challenge/ { root /var/lib/mpn/acme; }
+    location / { return 302 http://$host$request_uri; }
 }
 {{- end}}
 {{- if .Aliases}}
@@ -166,7 +194,9 @@ server {
 server {
 {{- template "ssl" .}}
     server_name {{.Aliases}};
-    return 301 https://{{.Primary}}$request_uri;
+{{.Autoconfig}}
+    location /.well-known/acme-challenge/ { root /var/lib/mpn/acme; }
+    location / { return 301 https://{{.Primary}}$request_uri; }
 }
 {{- end}}
 {{- end}}
@@ -308,6 +338,7 @@ func Render(s site.Site, o Options) (string, error) {
 		AllNames: strings.Join(s.Hostnames, " "), DefaultCert: DefaultCertDir}
 	if o.TLS {
 		d.Scheme = "https"
+		d.Autoconfig = mailAutoconfigLocation
 	}
 	if aliases := s.Aliases(); len(aliases) > 0 {
 		// With a www choice the first name serves the site and the others only send visitors to it.
@@ -318,6 +349,7 @@ func Render(s site.Site, o Options) (string, error) {
 	}
 	if s.Webmail && o.TLS {
 		d.Webmail = strings.TrimRight(WebmailLocations(), "\n")
+		d.Discovery = MailDiscoveryLocation()
 	}
 	if err := tpl.Execute(&b, d); err != nil {
 		return "", err

@@ -34,9 +34,9 @@ const (
 // the checksum fixed here; a file that does not match is never installed. There is one file per CPU, and this program picks the one for
 // its own CPU, which is the machine's.
 const (
-	WebmailVersion       = "1.0.2"
-	webmailSHA256AMD64   = "22bcdaed0017ba626654591b9347de859ecd737eec827c40de8a6c13440ea5bd"
-	webmailSHA256ARM64   = "0fe47af6794b41faf762472dfcab2ac677af545346af485456a28d53c3490db7"
+	WebmailVersion       = "1.0.6"
+	webmailSHA256AMD64   = "7ba687c548982f3e4cb1c4025014df851d96b070f8edd5b2dd6463994af982bc"
+	webmailSHA256ARM64   = "1aaad7150b59aa2fc55d3d34b25c10db745cb74b50e6f14ecd796607a585fffd"
 	webmailReleaseFolder = "https://github.com/marixdev/mpn-mail/releases/download/v" + WebmailVersion + "/"
 )
 
@@ -118,6 +118,14 @@ t=$(mktemp); trap 'rm -f "$t"' EXIT
 install -m 0755 -o root -g root "$t" "$dest"`
 }
 
+// WebmailUpgradePlan updates the pinned executable while keeping its configuration and sessions.
+func WebmailUpgradePlan() installer.Plan {
+	return installer.Plan{{Name: "update the web mail program", Actions: []installer.Action{
+		installer.Run("sh", "-c", binaryScript("")),
+		installer.Run("systemctl", "try-restart", "mpn-mail.service"),
+	}}}
+}
+
 // WebmailSocket is the socket systemd holds. It is on the loopback, so the program is never reachable from outside except through
 // nginx.
 func WebmailSocket() string {
@@ -174,7 +182,7 @@ func WebmailNginxOn(p int) (string, error) {
 	port := fmt.Sprint(p)
 	var b strings.Builder
 	b.WriteString("# Written by mpn. Do not edit.\n")
-	b.WriteString("server {\n    listen " + port + " ssl http2;\n    listen [::]:" + port + " ssl http2;\n    server_name _;\n    " + security.OffInclude + "\n")
+	b.WriteString("server {\n    listen " + port + " ssl;\n    listen [::]:" + port + " ssl;\n    http2 on;\n    server_name _;\n    " + security.OffInclude + "\n")
 	b.WriteString("    ssl_certificate " + panelCertDir + "/fullchain.pem;\n    ssl_certificate_key " + panelCertDir + "/privkey.pem;\n")
 	b.WriteString("    client_max_body_size 30m;\n    server_tokens off;\n")
 	b.WriteString("    add_header X-Content-Type-Options nosniff always;\n    add_header Strict-Transport-Security \"max-age=31536000\" always;\n")

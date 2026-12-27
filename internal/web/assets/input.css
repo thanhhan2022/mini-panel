@@ -173,8 +173,9 @@
    the person asks for less motion. */
 @layer components {
   /* The header. Two rows: the bar with the brand and the person's controls, and the row of the main menu. */
+  /* The header sits above the sticky footer (z-30), so its menus are never covered by it. */
   .app-header {
-    @apply border-border bg-background/90 supports-[backdrop-filter]:bg-background/75 z-30 border-b backdrop-blur-lg sm:sticky sm:top-0;
+    @apply border-border bg-background/90 supports-[backdrop-filter]:bg-background/75 relative z-40 border-b backdrop-blur-lg sm:sticky sm:top-0;
   }
   .app-bar {
     @apply mx-auto flex h-14 w-full max-w-7xl items-center gap-3 px-4 sm:px-6 lg:px-8;
@@ -198,6 +199,18 @@
     .app-nav {
       mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
       padding-right: 2rem;
+    }
+  }
+  /* From a tablet up the row wraps instead of scrolling, so no link is hidden past the edge; below xl the links are a little
+     tighter, so one row is enough more often. */
+  @media (width >= 48rem) {
+    .app-nav {
+      @apply flex-wrap overflow-visible;
+    }
+  }
+  @media (48rem <= width < 80rem) {
+    .app-nav .nav-link {
+      @apply gap-1.5 px-2;
     }
   }
   /* A link of the main menu. The page the person is on is underlined in the green of the mark and set in the text colour, so it
@@ -232,12 +245,105 @@
   .tab[aria-current="page"] svg {
     @apply text-primary;
   }
+
+  /* The page of one website: the side menu, then the open section. The menu is a column from lg up and stays in view while the
+     section scrolls; below lg it is one closed row above the section that opens as a list. */
+  .site-layout {
+    @apply flex flex-col gap-5 lg:flex-row lg:items-start lg:gap-8;
+  }
+  .site-body {
+    @apply min-w-0 flex-1;
+  }
+  .site-nav {
+    @apply lg:sticky lg:top-6 lg:w-52 lg:shrink-0;
+  }
+  .site-nav-toggle {
+    @apply border-border bg-card text-foreground focus-visible:ring-ring flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-lg border px-3 text-sm font-medium focus:outline-none focus-visible:ring-2 lg:hidden;
+  }
+  .site-nav-toggle::-webkit-details-marker {
+    display: none;
+  }
+  .site-nav-toggle svg:first-child {
+    @apply text-primary;
+  }
+  .site-nav-chev {
+    @apply text-muted-foreground size-4 shrink-0 transition-transform duration-150 motion-reduce:transition-none;
+  }
+  .site-nav-box[open] .site-nav-chev {
+    @apply rotate-180;
+  }
+  .site-nav-list {
+    @apply border-border bg-card mt-2 space-y-4 rounded-lg border p-3 lg:mt-0 lg:space-y-5 lg:border-0 lg:bg-transparent lg:p-0;
+  }
+  .site-nav-heading {
+    @apply text-muted-foreground mb-1 px-3 text-xs font-semibold tracking-wide uppercase;
+  }
+  .side-tab {
+    @apply text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring flex min-h-9 items-center gap-2.5 rounded-md px-3 text-sm font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 motion-reduce:transition-none;
+  }
+  .side-tab[aria-current="page"] {
+    @apply bg-card text-foreground ring-border shadow-xs ring-1;
+  }
+  .side-tab[aria-current="page"] svg {
+    @apply text-primary;
+  }
+  /* Below lg the menu is the details element; from lg up it is the plain copy of the list. */
+  .site-nav-box {
+    @apply lg:hidden;
+  }
+  .site-nav-wide {
+    @apply hidden lg:block;
+  }
+  /* The number of a step in a short list of steps, such as turning on two-step sign-in. */
+  .step-num {
+    @apply bg-primary/10 text-primary inline-flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold;
+  }
   .back-link {
     @apply text-muted-foreground hover:text-foreground focus-visible:ring-ring -ml-1 inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2;
   }
 
   .card {
     @apply border-border bg-card text-card-foreground rounded-lg border;
+  }
+
+  /* The footer. From a tablet up it stays at the bottom of the screen while the page scrolls, as the header stays at the top. */
+  .app-footer {
+    @apply border-border bg-background/90 supports-[backdrop-filter]:bg-background/75 text-muted-foreground z-30 mt-auto border-t text-xs backdrop-blur-lg sm:sticky sm:bottom-0;
+  }
+
+  /* The notice of a new release, at the lower right corner of every page above the footer; on a phone it spans the width above the
+     bottom edge. */
+  .up-float {
+    @apply border-border bg-card text-card-foreground fixed inset-x-4 bottom-4 z-40 flex items-stretch rounded-xl border shadow-lg sm:inset-x-auto sm:right-6 sm:bottom-16 sm:w-80;
+  }
+  .up-float[hidden] {
+    display: none;
+  }
+  .up-float-link {
+    @apply hover:bg-muted/60 focus-visible:ring-ring flex min-w-0 flex-1 items-center gap-3 rounded-l-xl py-3 pr-2 pl-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset;
+  }
+  .up-float-ico {
+    @apply bg-primary text-primary-foreground grid size-8 shrink-0 place-items-center rounded-full;
+  }
+  .up-float-close {
+    @apply text-muted-foreground hover:text-foreground hover:bg-muted/60 focus-visible:ring-ring grid w-10 shrink-0 cursor-pointer place-items-center rounded-r-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-inset;
+  }
+
+  /* The changelog of a release on the Update page: what CHANGELOG.md holds, drawn small. */
+  .changelog h4 {
+    @apply text-foreground mt-4 mb-1.5 text-sm font-semibold first:mt-0;
+  }
+  .changelog p {
+    @apply text-muted-foreground my-2 text-sm leading-relaxed;
+  }
+  .changelog ul {
+    @apply text-muted-foreground my-2 list-disc space-y-1.5 pl-5 text-sm leading-relaxed;
+  }
+  .changelog strong {
+    @apply text-foreground font-semibold;
+  }
+  .changelog code {
+    @apply bg-muted rounded px-1 py-0.5 font-mono text-[12px];
   }
   .label {
     @apply text-foreground block text-sm font-medium;
@@ -250,16 +356,16 @@
   }
   /* Buttons: one filled primary per screen, an outlined secondary, and a red one kept for what removes or turns off something. */
   .btn-primary {
-    @apply bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring focus-visible:ring-offset-background inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 active:bg-primary/85 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none;
+    @apply bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring focus-visible:ring-offset-background inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md px-4 py-2 text-sm font-semibold transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 active:bg-primary/85 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none;
   }
   .btn-secondary {
-    @apply border-border bg-card text-foreground hover:bg-accent hover:border-muted-foreground/30 focus-visible:ring-ring focus-visible:ring-offset-background inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm font-semibold transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none;
+    @apply border-border bg-card text-foreground hover:bg-accent hover:border-muted-foreground/30 focus-visible:ring-ring focus-visible:ring-offset-background inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md border px-4 py-2 text-sm font-semibold transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none;
   }
   .btn-danger {
-    @apply bg-destructive text-destructive-foreground hover:bg-destructive/90 focus-visible:ring-destructive focus-visible:ring-offset-background inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-semibold transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none;
+    @apply bg-destructive text-destructive-foreground hover:bg-destructive/90 focus-visible:ring-destructive focus-visible:ring-offset-background inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md px-4 py-2 text-sm font-semibold transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none;
   }
   .btn-sm {
-    @apply border-border bg-card text-foreground hover:bg-accent focus-visible:ring-ring inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors duration-150 focus:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none;
+    @apply border-border bg-card text-foreground hover:bg-accent focus-visible:ring-ring inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors duration-150 focus:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none;
   }
   /* Alerts carry a coloured bar on the left and their words, so the kind is never told by colour alone. */
   .alert-error {
@@ -468,8 +574,12 @@
     @apply text-primary focus-visible:ring-ring absolute inset-y-0 right-0 rounded-md px-3 text-xs font-semibold hover:underline focus-visible:ring-2 focus:outline-none;
   }
   /* The language menu is narrower than the one under the person's name. */
+  /* Fourteen languages are taller than a short window: the list stops above the bottom edge and scrolls. */
   .lang-panel {
     width: 11rem;
+    max-height: calc(100dvh - 5.5rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   /* File manager */

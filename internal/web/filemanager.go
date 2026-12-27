@@ -202,7 +202,6 @@ func (s *Server) filesPage(w http.ResponseWriter, r *http.Request, ss webauth.Se
 		v.Notice = s.takeFlash(c.Value)
 	}
 	// The page's own script uploads files and needs to call the panel; it may reach no other address.
-	w.Header().Set("Content-Security-Policy", basePolicy+"; connect-src 'self'")
 	entries, cut, err := fc.f.List(fc.dir)
 	if err != nil {
 		v.Error = fmMessageText(T, err)
@@ -276,6 +275,10 @@ func (s *Server) authStream(h func(http.ResponseWriter, *http.Request, webauth.S
 		}
 		if !s.Sessions.CheckCSRF(c.Value, r.URL.Query().Get("csrf")) {
 			http.Error(w, "invalid form token", http.StatusForbidden)
+			return
+		}
+		if !s.allowed(r, ss) {
+			s.deny(w, r, ss)
 			return
 		}
 		h(w, r, ss)
@@ -353,7 +356,7 @@ func (s *Server) simpleAction(title string, do func(fc *filesCtx, r *http.Reques
 	}
 }
 
-func (s *Server) fileRoutes(mux *http.ServeMux) {
+func (s *Server) fileRoutes(mux routeMux) {
 	mux.HandleFunc("GET /sites/{name}/files", s.auth(s.filesPage))
 	mux.HandleFunc("GET /sites/{name}/files/download", s.auth(s.download))
 	mux.HandleFunc("POST /sites/{name}/files/upload", s.authStream(s.upload))

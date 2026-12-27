@@ -7,18 +7,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
 	"mpn/internal/audit"
+	"mpn/internal/background"
 	"mpn/internal/backup"
+	"mpn/internal/cfdns"
 	"mpn/internal/cloudprov"
 	"mpn/internal/cloudsync"
 	"mpn/internal/cron"
 	"mpn/internal/dbadmin"
 	"mpn/internal/firewall"
+	"mpn/internal/localdns"
+	"mpn/internal/malware"
 	"mpn/internal/notify"
 	"mpn/internal/panelssl"
 	"mpn/internal/security"
@@ -26,29 +31,40 @@ import (
 	"mpn/internal/site"
 	"mpn/internal/sitelog"
 	"mpn/internal/svcport"
+	"mpn/internal/tune"
 	"mpn/internal/vhost"
 )
 
 type Request struct {
-	Op        string   `json:"op"`
-	Site      string   `json:"site,omitempty"`
-	Name      string   `json:"name,omitempty"` // a database name
-	Kind      string   `json:"kind,omitempty"`
-	User      string   `json:"user,omitempty"`
-	Hosts     []string `json:"hosts,omitempty"`
-	PHP       string   `json:"php,omitempty"`
-	Node      string   `json:"node,omitempty"`
-	Python    string   `json:"python,omitempty"` // a python site's interpreter, such as 3.12
-	Entry     string   `json:"entry,omitempty"`
-	Upstream  string   `json:"upstream,omitempty"`
-	Purge     bool     `json:"purge,omitempty"`
-	Backup    string   `json:"backup,omitempty"` // a backup name, or "latest"
-	Files     bool     `json:"files,omitempty"`
-	All       bool     `json:"all,omitempty"`
-	Databases []string `json:"databases,omitempty"`
-	Keep      int      `json:"keep,omitempty"`
-	Enable    bool     `json:"enable,omitempty"`   // site.access: allow (true) or forbid (false) logging in as the site's user
-	Password  string   `json:"password,omitempty"` // site.access with Enable: the password; reaches mpn on stdin only
+	DNSPrimary   string           `json:"dns_primary,omitempty"`
+	DNSSecondary string           `json:"dns_secondary,omitempty"`
+	DNSChange    *localdns.Change `json:"dns_change,omitempty"`
+	PM2Bin       string           `json:"pm2_bin,omitempty"`
+	PM2Home      string           `json:"pm2_home,omitempty"`
+	PM2Action    string           `json:"pm2_action,omitempty"`
+	PM2ID        int              `json:"pm2_id,omitempty"`
+	Op           string           `json:"op"`
+	Site         string           `json:"site,omitempty"`
+	Name         string           `json:"name,omitempty"` // a database name
+	Kind         string           `json:"kind,omitempty"`
+	FromKind     string           `json:"from_kind,omitempty"`
+	KeepRoot     bool             `json:"keep_root,omitempty"`
+	User         string           `json:"user,omitempty"`
+	Hosts        []string         `json:"hosts,omitempty"`
+	PHP          string           `json:"php,omitempty"`
+	PHPBackend   string           `json:"php_backend,omitempty"`
+	Node         string           `json:"node,omitempty"`
+	Python       string           `json:"python,omitempty"` // a python site's interpreter, such as 3.12
+	Entry        string           `json:"entry,omitempty"`
+	Upstream     string           `json:"upstream,omitempty"`
+	Purge        bool             `json:"purge,omitempty"`
+	Backup       string           `json:"backup,omitempty"` // a backup name, or "latest"
+	Files        bool             `json:"files,omitempty"`
+	All          bool             `json:"all,omitempty"`
+	Databases    []string         `json:"databases,omitempty"`
+	Keep         int              `json:"keep,omitempty"`
+	Enable       bool             `json:"enable,omitempty"`   // site.access: allow (true) or forbid (false) logging in as the site's user
+	Password     string           `json:"password,omitempty"` // site.access with Enable: the password; reaches mpn on stdin only
 	// site.set: the settings of a site. All of those that belong to its kind are sent every time, so what a form shows is what is stored.
 	RootSub string            `json:"root_sub,omitempty"` // web root below htdocs; empty is htdocs itself
 	Port    int               `json:"port,omitempty"`     // port of a node app
@@ -72,6 +88,12 @@ type Request struct {
 	Command  string `json:"command,omitempty"`
 	JobID    int64  `json:"job_id,omitempty"` // site.cronset and site.crondel
 	On       bool   `json:"on,omitempty"`     // site.cronset: the job runs
+	// Background services. site.bgadd and site.bgset send the name, arguments, state and memory on standard input.
+	BgID       int64  `json:"bg_id,omitempty"` // site.bgset, site.bgdel and site.bgrestart
+	BgName     string `json:"bg_name,omitempty"`
+	BgArgs     string `json:"bg_args,omitempty"`
+	BgEnabled  bool   `json:"bg_enabled,omitempty"`
+	BgMemoryMB int    `json:"bg_memory_mb,omitempty"`
 	// The firewall. Client is the address of the person, so a rule that would block it is refused.
 	FwAction  string `json:"fw_action,omitempty"`
 	FwProto   string `json:"fw_proto,omitempty"`
@@ -84,12 +106,14 @@ type Request struct {
 	SecMode   string   `json:"sec_mode,omitempty"`   // security.waf: off, detect or block
 	SecOn     bool     `json:"sec_on,omitempty"`     // security.f2b: fail2ban runs
 	SecIgnore []string `json:"sec_ignore,omitempty"` // security.f2b: addresses and networks that are never banned
+	ScanFile  string   `json:"scan_file,omitempty"`  // scan.ignore: the file, relative to the web root of the site
 	Jail      string   `json:"jail,omitempty"`       // security.unban
 	IP        string   `json:"ip,omitempty"`         // security.unban
 	// The copy of the backups off the server. The client secret of Google and the settings of a storage reach mpn on standard input only.
 	CloudClientID string              `json:"cloud_client_id,omitempty"` // cloud.connect
 	CloudSecret   string              `json:"cloud_secret,omitempty"`    // cloud.connect
 	CloudOn       bool                `json:"cloud_on,omitempty"`        // cloud.enable: the site is copied
+	OAuthAnswer   string              `json:"oauth_answer,omitempty"`    // cloud.oauthfinish: the address or code pasted
 	CloudStorage  *cloudprov.Settings `json:"cloud_storage,omitempty"`   // cloud.configure: S3, B2, SFTP, WebDAV or FTP
 	// app.install: the application to download and set up in a PHP site, and for WordPress the details of the first administrator.
 	// The password of the administrator is made by mpn and shown once; it is never sent here.
@@ -119,10 +143,21 @@ type Request struct {
 	SvcAction string `json:"svc_action,omitempty"`
 	// services.install of mariadb or mysql: the version to install, such as "11.8"; empty means the default of the engine.
 	DBSeries string `json:"db_series,omitempty"`
+	// db.add: the server to make the database on, "mysql" (or empty) or "postgresql".
+	Engine string `json:"engine,omitempty"`
+	// site.cache: a website's own Redis or Memcached, on (Enable) with CacheMB of memory, or off.
+	CacheKind string `json:"cache_kind,omitempty"`
+	CacheMB   int    `json:"cache_mb,omitempty"`
 	// panel.update: the release to install, such as "1.2.1"; empty means the latest.
 	Version string `json:"version,omitempty"`
+	// panel.uninstall: "backup" or "all", and the name of the machine the person typed (mpn uninstall checks it again).
+	UninstallMode string `json:"uninstall_mode,omitempty"`
+	Hostname      string `json:"hostname,omitempty"`
 	// mail.cfadd: the API token of Cloudflare, made for the zone of MailDomain. It reaches mpn on standard input only and is not stored.
+	// site.ssl: the same, for a certificate proved through DNS; it is kept for the renewals.
 	CFToken string `json:"cf_token,omitempty"`
+	// db.settings: the settings of the database server, as tune.CheckDBValues takes them. They reach mpn on standard input.
+	DBValues map[string]string `json:"db_values,omitempty"`
 	// The activity log. Actor is the address of the person who sent the request; the web side sets it on every request, and the root
 	// helper writes it to the log with the operation. audit.note is an event only the web side sees (Event, one of audit.Events, with a
 	// Note and whether it Failed). audit.list reads the log: Site, AuditIP, AuditKind, From and To choose, Limit and Offset page.
@@ -150,12 +185,18 @@ type Request struct {
 // site.sslcustom, and nothing otherwise. It never appears in the argument list, in the log, or in the answer.
 func (r Request) Stdin() string {
 	switch {
+	case r.Op == "localdns.change":
+		b, _ := json.Marshal(r.DNSChange)
+		return string(b)
 	case r.Op == "site.access" && r.Enable:
 		return r.Password + "\n"
 	case r.Op == "mail.boxadd", r.Op == "mail.boxpasswd":
 		return r.MailPassword + "\n"
-	case r.Op == "mail.cfadd":
+	case r.Op == "mail.cfadd", (r.Op == "site.ssl" || r.Op == "panel.ssl") && r.CFToken != "":
 		return r.CFToken + "\n"
+	case r.Op == "db.settings":
+		b, _ := json.Marshal(r.DBValues)
+		return string(b)
 	case r.Op == "notify.hub":
 		return r.Token + "\n"
 	case r.Op == "notify.agent":
@@ -168,11 +209,27 @@ func (r Request) Stdin() string {
 			Command  string `json:"command"`
 		}{r.Schedule, r.Command})
 		return string(b)
+	case r.Op == "site.bgadd", r.Op == "site.bgset":
+		b, _ := json.Marshal(struct {
+			Name     string `json:"name"`
+			Args     string `json:"args"`
+			Enabled  bool   `json:"enabled"`
+			MemoryMB int    `json:"memory_mb"`
+		}{r.BgName, r.BgArgs, r.BgEnabled, r.BgMemoryMB})
+		return string(b)
 	case r.Op == "cloud.connect":
 		b, _ := json.Marshal(struct {
 			ClientID     string `json:"client_id"`
 			ClientSecret string `json:"client_secret"`
 		}{r.CloudClientID, r.CloudSecret})
+		return string(b)
+	case r.Op == "cloud.oauthstart" && r.CloudStorage != nil:
+		b, _ := json.Marshal(r.CloudStorage)
+		return string(b)
+	case r.Op == "cloud.oauthfinish":
+		b, _ := json.Marshal(struct {
+			Answer string `json:"answer"`
+		}{r.OAuthAnswer})
 		return string(b)
 	case r.Op == "cloud.configure" && r.CloudStorage != nil:
 		b, _ := json.Marshal(r.CloudStorage)
@@ -194,16 +251,20 @@ const maxCertText = 16 << 10
 
 // writes lists the operations that change the machine. Everything else only reads.
 var writes = map[string]bool{
-	"site.add": true, "site.apply": true, "site.remove": true, "site.access": true, "site.panelkey": true, "site.set": true, "site.domain": true,
+	"site.add": true, "site.apply": true, "site.remove": true, "site.access": true, "site.panelkey": true, "site.set": true, "site.kind": true, "site.domain": true,
 	"site.ssl": true, "site.sslcustom": true, "site.csr": true, "site.ssloff": true, "site.sslredirect": true, // where the certificate comes from
 	"site.vhostset": true, "site.vhostreset": true, "site.speed": true, // the nginx configuration of a site
 	"site.cronadd": true, "site.cronset": true, "site.crondel": true, // the scheduled jobs of a site
+	"site.pm2action": true, "site.deploysetup": true, "site.deployrollback": true, "site.bgadd": true, "site.bgset": true, "site.bgdel": true, "site.bgrestart": true, // the background services of a site
+	"localdns.agent-enroll": true, "localdns.enable": true, "localdns.disable": true, "localdns.change": true,
 	"firewall.enable": true, "firewall.disable": true, "firewall.add": true, "firewall.del": true,
 	"port.set": true, "port.finish": true, "port.cancel": true, // the ports of SSH, the panel, phpMyAdmin and the web mail
 	"security.waf": true, "security.f2b": true, "security.unban": true, // ModSecurity with the OWASP rules, and fail2ban
-	"security.cloudflare": true,                                                // the visitor's address from CF-Connecting-IP on Cloudflare's connections
-	"panel.ssl":           true, "panel.sslcustom": true, "panel.ssloff": true, // the certificate of the panel and of the database browser
-	"cloud.connect": true, "cloud.finish": true, "cloud.disconnect": true, "cloud.enable": true, "cloud.sync": true, "cloud.fetch": true, // the copy of backups off the server
+	"scan.enable": true, "scan.disable": true, "scan.run": true, "scan.ignore": true, // the malware scan (YARA)
+	"security.cloudflare": true, // the visitor's address from CF-Connecting-IP on Cloudflare's connections
+	"panel.proxyhost":     true, "panel.tunnelip": true,
+	"panel.ssl": true, "panel.sslcustom": true, "panel.ssloff": true, // the certificate of the panel and of the database browser
+	"cloud.connect": true, "cloud.finish": true, "cloud.oauthstart": true, "cloud.oauthfinish": true, "cloud.disconnect": true, "cloud.enable": true, "cloud.sync": true, "cloud.fetch": true, // the copy of backups off the server
 	"cloud.configure": true,                                                                                                               // connects S3, B2, SFTP, WebDAV or FTP and tests it
 	"mail.enable":     true, "mail.disable": true, "mail.ssl": true, "mail.webmail": true, "mail.domainadd": true, "mail.domaindel": true, // the mail server and its domains
 	"mail.cfadd":  true,                                                                     // adds the DNS records of a mail domain to Cloudflare; it changes nothing on this machine but acts on an account, so one at a time
@@ -211,16 +272,22 @@ var writes = map[string]bool{
 	"mail.aliasset": true, "mail.aliasdel": true, // aliases
 	"app.install": true, // download and set up WordPress or a framework in a PHP site
 	"wp.run":      true, // an action of the WordPress manager
-	"db.add":      true, "db.passwd": true, "db.remove": true,
+	"db.add":      true, "db.passwd": true, "db.remove": true, "db.remote": true, "db.settings": true,
 	"db.pma": true, "db.pmadrop": true, "db.pmaclean": true, // the temporary users of the database browser
-	"backup.create": true, "backup.restore": true, "backup.prune": true,
+	"db.adminer": true, "db.adminerdrop": true, // the temporary roles of Adminer
+	"site.cache":    true, // a website's own Redis or Memcached
+	"backup.create": true, "backup.restore": true, "backup.prune": true, "backup.keep": true, "backup.local": true,
 	"services.control": true, "services.install": true, "services.remove": true, "site.webmail": true,
 	"notify.test": true, "notify.off": true, "notify.hub": true, "notify.chat": true, "notify.rules": true, "notify.noderules": true, // the Telegram alerts
 	"notify.pair": true, "notify.noderemove": true, "notify.agent": true,
-	"panel.update": true, // replaces the program with a signed release (mpn update), in the background
+	"panel.update":    true, // replaces the program with a signed release (mpn update), in the background
+	"panel.uninstall": true, // removes the panel and everything it installed (mpn uninstall), in the background
 }
 
-var reads = map[string]bool{"port.status": true, "port.sshaddr": true, "notify.status": true, "audit.list": true, "audit.note": true, "mail.cfdetect": true, "site.list": true, "site.info": true, "site.log": true, "services.status": true, "site.sslinfo": true, "site.vhost": true, "site.cronlist": true, "firewall.status": true, "security.status": true, "mail.status": true, "mail.records": true, "panel.sslinfo": true, "cloud.status": true, "cloud.list": true, "wp.status": true, "wp.search": true, "db.list": true, "backup.list": true, "panel.updatecheck": true}
+var reads = map[string]bool{"localdns.status": true, "port.status": true, "port.sshaddr": true, "notify.status": true, "audit.list": true, "audit.note": true, "mail.cfdetect": true, "site.list": true, "site.info": true, "site.log": true, "services.status": true, "site.sslinfo": true, "site.vhost": true, "site.cronlist": true, "site.pm2list": true, "site.deployinfo": true, "site.bglist": true, "firewall.status": true, "security.status": true, "scan.status": true, "mail.status": true, "mail.records": true, "panel.sslinfo": true, "cloud.status": true, "cloud.list": true, "wp.status": true, "wp.search": true, "db.list": true, "site.cacheinfo": true, "db.remoteinfo": true, "db.settingsinfo": true, "backup.list": true, "backup.keepinfo": true, "backup.localinfo": true, "panel.updatecheck": true}
+
+// hostnameRe is the shape of the name of a machine (one label or several, as hostname prints it).
+var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9])?$`)
 
 var versionRe = regexp.MustCompile(`^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
 
@@ -237,6 +304,23 @@ func optionalSite(s string) error {
 		return fmt.Errorf("invalid site name %q", s)
 	}
 	return nil
+}
+
+// checkBgInput checks a background service as far as the request alone allows: name, memory limit, and the arguments as
+// argv. The rules that depend on the kind of the site (a leading -m only for python, the runtime) are left to the CLI,
+// which loads the site. The check here uses the most permissive kind, so it never refuses what the CLI would accept.
+func checkBgInput(r Request) error {
+	if err := background.ValidName(r.BgName); err != nil {
+		return err
+	}
+	if err := background.ValidMemory(r.BgMemoryMB); err != nil {
+		return err
+	}
+	args, err := background.ParseArgs(r.BgArgs)
+	if err != nil {
+		return err
+	}
+	return background.ValidArgs(site.Python, args)
 }
 
 func requireSite(s string) error {
@@ -273,16 +357,65 @@ func (r Request) Argv() ([]string, error) {
 		return nil, err
 	}
 	switch r.Op {
+	case "localdns.status":
+		if r.Name == "" {
+			return []string{"localdns", "status"}, nil
+		}
+		if !localdns.ValidZoneName(r.Name) {
+			return nil, fmt.Errorf("invalid Local DNS zone")
+		}
+		return []string{"localdns", "status", r.Name}, nil
+	case "localdns.agent-enroll":
+		for _, value := range []string{r.DNSSecondary, r.DNSPrimary} {
+			ip, err := netip.ParseAddr(value)
+			if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+				return nil, fmt.Errorf("invalid DNS server IP")
+			}
+		}
+		return []string{"localdns", "agent-enroll", r.DNSSecondary, r.DNSPrimary}, nil
+	case "localdns.enable", "localdns.disable":
+		return []string{"localdns", strings.TrimPrefix(r.Op, "localdns.")}, nil
+	case "localdns.change":
+		if r.DNSChange == nil || len(r.Stdin()) > 16<<10 {
+			return nil, fmt.Errorf("invalid Local DNS change")
+		}
+		return []string{"localdns", "change"}, nil
 	case "site.list":
 		return []string{"site", "list", "-json"}, nil
 	case "site.add":
 		return r.addSite()
+	case "site.pm2list", "site.pm2action":
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		if !site.SafePath(r.PM2Bin) || (r.PM2Home != "" && !site.SafePath(r.PM2Home)) {
+			return nil, fmt.Errorf("invalid PM2 path")
+		}
+		args := []string{"site", "pm2", "-name=" + r.Site, "-bin=" + r.PM2Bin, "-home=" + r.PM2Home}
+		if r.Op == "site.pm2list" {
+			return args, nil
+		}
+		switch r.PM2Action {
+		case "start", "stop", "restart":
+		default:
+			return nil, fmt.Errorf("invalid PM2 action")
+		}
+		if r.PM2ID < 0 {
+			return nil, fmt.Errorf("invalid PM2 process ID")
+		}
+		return append(args, "-action="+r.PM2Action, "-id="+strconv.Itoa(r.PM2ID), "-apply"), nil
+	case "site.deploysetup", "site.deployrollback", "site.deployinfo":
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		action := map[string]string{"site.deploysetup": "enable", "site.deployrollback": "rollback", "site.deployinfo": "info"}[r.Op]
+		return []string{"site", "deploy", "-name=" + r.Site, "-action=" + action}, nil
 	case "site.info":
 		if err := requireSite(r.Site); err != nil {
 			return nil, err
 		}
 		return []string{"site", "info", "-name", r.Site}, nil
-	case "site.set":
+	case "site.set", "site.kind":
 		return r.setSite()
 	case "site.log":
 		if err := requireSite(r.Site); err != nil {
@@ -304,6 +437,14 @@ func (r Request) Argv() ([]string, error) {
 		return []string{"services", "status", "-json"}, nil
 	case "panel.updatecheck":
 		return []string{"update", "-check"}, nil
+	case "panel.uninstall":
+		if r.UninstallMode != "backup" && r.UninstallMode != "all" {
+			return nil, fmt.Errorf("invalid uninstall mode %q", r.UninstallMode)
+		}
+		if !hostnameRe.MatchString(r.Hostname) {
+			return nil, fmt.Errorf("invalid host name %q", r.Hostname)
+		}
+		return []string{"uninstall", "-mode=" + r.UninstallMode, "-confirm=" + r.Hostname, "-apply", "-detach"}, nil
 	case "panel.update":
 		// Only a release number goes through; which release and whether it is genuine is decided by mpn update itself.
 		if r.Version == "" {
@@ -329,11 +470,17 @@ func (r Request) Argv() ([]string, error) {
 		}
 		args := []string{"services", "install", "-key=" + r.SvcKey, "-apply"}
 		if r.DBSeries != "" {
-			if r.SvcKey != "mariadb" && r.SvcKey != "mysql" {
+			switch r.SvcKey {
+			case "mariadb", "mysql":
+				if err := services.ValidSeries(r.DBSeries); err != nil {
+					return nil, err
+				}
+			case services.Postgres:
+				if err := services.ValidPGSeries(r.DBSeries); err != nil {
+					return nil, err
+				}
+			default:
 				return nil, fmt.Errorf("only a database server has a version to choose")
-			}
-			if err := services.ValidSeries(r.DBSeries); err != nil {
-				return nil, err
 			}
 			args = append(args, "-series="+r.DBSeries)
 		}
@@ -420,6 +567,19 @@ func (r Request) Argv() ([]string, error) {
 			return nil, err
 		}
 		return []string{"cloud", "configure", "-apply"}, nil
+	case "cloud.oauthstart":
+		if r.CloudStorage == nil {
+			return nil, fmt.Errorf("no storage settings")
+		}
+		if _, err := cloudprov.CheckOAuthStart(*r.CloudStorage); err != nil {
+			return nil, err
+		}
+		return []string{"cloud", "oauth-start", "-apply"}, nil
+	case "cloud.oauthfinish":
+		if len(r.OAuthAnswer) < 1 || len(r.OAuthAnswer) > 4096 {
+			return nil, fmt.Errorf("paste the address or the code")
+		}
+		return []string{"cloud", "oauth-finish", "-apply"}, nil
 	case "cloud.finish":
 		return []string{"cloud", "finish", "-apply"}, nil
 	case "cloud.disconnect":
@@ -454,6 +614,15 @@ func (r Request) Argv() ([]string, error) {
 			return nil, fmt.Errorf("backup name %q is not valid", r.Backup)
 		}
 		return []string{"cloud", "fetch", "-site=" + r.Site, "-backup=" + r.Backup, "-detach", "-apply"}, nil
+	case "panel.proxyhost":
+		if r.Domain != "" {
+			if err := panelssl.ValidDomain(r.Domain); err != nil {
+				return nil, err
+			}
+		}
+		return []string{"panel", "proxy-host", "-domain=" + r.Domain, "-apply"}, nil
+	case "panel.tunnelip":
+		return []string{"panel", "tunnel-ip", "-on=" + strconv.FormatBool(r.Enable), "-apply"}, nil
 	case "panel.sslinfo":
 		return []string{"panel", "ssl-info"}, nil
 	case "panel.ssloff":
@@ -463,6 +632,12 @@ func (r Request) Argv() ([]string, error) {
 			return nil, err
 		}
 		if r.Op == "panel.ssl" {
+			if r.CFToken != "" {
+				if !cfdns.ValidToken(r.CFToken) {
+					return nil, fmt.Errorf("invalid Cloudflare API token")
+				}
+				return []string{"panel", "ssl", "-domain=" + r.Domain, "-cf", "-apply"}, nil
+			}
 			return []string{"panel", "ssl", "-domain=" + r.Domain, "-apply"}, nil
 		}
 		for name, text := range map[string]string{"key": r.Key, "certificate": r.Cert, "chain": r.Chain} {
@@ -492,6 +667,28 @@ func (r Request) Argv() ([]string, error) {
 		return []string{"security", "f2b", "-on=" + strconv.FormatBool(r.SecOn), "-ignore=" + strings.Join(list, ","), "-apply"}, nil
 	case "security.cloudflare":
 		return []string{"security", "cloudflare", "-on=" + strconv.FormatBool(r.SecOn), "-apply"}, nil
+	case "scan.status":
+		return []string{"scan", "status", "-json"}, nil
+	case "scan.enable":
+		return []string{"scan", "enable", "-apply"}, nil
+	case "scan.disable":
+		return []string{"scan", "disable", "-apply"}, nil
+	case "scan.run":
+		if r.All {
+			return []string{"scan", "run", "-all", "-apply"}, nil
+		}
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		return []string{"scan", "run", "-site", r.Site, "-apply"}, nil
+	case "scan.ignore":
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		if err := malware.ValidRel(r.ScanFile); err != nil {
+			return nil, err
+		}
+		return []string{"scan", "ignore", "-site", r.Site, "-file", r.ScanFile, "-apply"}, nil
 	case "security.unban":
 		if err := security.ValidJail(r.Jail); err != nil {
 			return nil, err
@@ -501,6 +698,34 @@ func (r Request) Argv() ([]string, error) {
 			return nil, err
 		}
 		return []string{"security", "unban", "-jail=" + r.Jail, "-ip=" + ip, "-apply"}, nil
+	case "site.bglist", "site.bgadd", "site.bgset", "site.bgdel", "site.bgrestart":
+		// The kind-specific checks (a leading -m, the runtime) need the site, so the CLI makes them.
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		switch r.Op {
+		case "site.bglist":
+			return []string{"bg", "list", "-site", r.Site, "-json"}, nil
+		case "site.bgadd":
+			if err := checkBgInput(r); err != nil {
+				return nil, err
+			}
+			return []string{"bg", "add", "-site", r.Site, "-stdin", "-apply"}, nil
+		}
+		if r.BgID < 1 {
+			return nil, fmt.Errorf("service number %d is not valid", r.BgID)
+		}
+		id := strconv.FormatInt(r.BgID, 10)
+		switch r.Op {
+		case "site.bgset":
+			if err := checkBgInput(r); err != nil {
+				return nil, err
+			}
+			return []string{"bg", "set", "-site", r.Site, "-id", id, "-stdin", "-apply"}, nil
+		case "site.bgdel":
+			return []string{"bg", "remove", "-site", r.Site, "-id", id, "-apply"}, nil
+		}
+		return []string{"bg", "restart", "-site", r.Site, "-id", id, "-apply"}, nil
 	case "site.cronlist", "site.cronadd", "site.cronset", "site.crondel":
 		if err := requireSite(r.Site); err != nil {
 			return nil, err
@@ -589,6 +814,13 @@ func (r Request) Argv() ([]string, error) {
 			return nil, err
 		}
 		a := []string{"db", "add", "-site", r.Site}
+		switch r.Engine {
+		case "", dbadmin.EngineMySQL:
+		case dbadmin.EnginePostgres:
+			a = append(a, "-engine", dbadmin.EnginePostgres)
+		default:
+			return nil, fmt.Errorf("invalid database engine %q", r.Engine)
+		}
 		if r.Name != "" {
 			if err := ownedDB(r.Name, r.Site); err != nil {
 				return nil, err
@@ -606,6 +838,60 @@ func (r Request) Argv() ([]string, error) {
 			return nil, err
 		}
 		return []string{"db", "pma", "-name", r.Name, "-apply"}, nil
+	case "db.adminer":
+		if err := requireDB(r.Name); err != nil {
+			return nil, err
+		}
+		return []string{"db", "adminer", "-name", r.Name, "-apply"}, nil
+	case "db.adminerdrop":
+		if !dbadmin.ValidTempName(r.User) {
+			return nil, fmt.Errorf("invalid temporary role %q", r.User)
+		}
+		return []string{"db", "adminerdrop", "-user", r.User, "-apply"}, nil
+	case "site.cacheinfo":
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		return []string{"site", "cache", "-name", r.Site, "-json"}, nil
+	case "site.cache":
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		if r.CacheKind != "redis" && r.CacheKind != "memcached" {
+			return nil, fmt.Errorf("invalid cache %q", r.CacheKind)
+		}
+		if !r.Enable {
+			return []string{"site", "cache", "-name", r.Site, "-kind=" + r.CacheKind, "-off", "-apply"}, nil
+		}
+		if r.CacheMB < 16 || r.CacheMB > 2048 {
+			return nil, fmt.Errorf("the memory of a cache must be between 16 and 2048 MB")
+		}
+		return []string{"site", "cache", "-name", r.Site, "-kind=" + r.CacheKind, "-memory=" + strconv.Itoa(r.CacheMB), "-apply"}, nil
+	case "db.settingsinfo":
+		return []string{"db", "settings"}, nil
+	case "db.settings":
+		if _, err := tune.CheckDBValues(r.DBValues); err != nil {
+			return nil, err
+		}
+		return []string{"db", "settings", "-stdin", "-apply"}, nil // the values go on standard input
+	case "db.remoteinfo":
+		if err := requireDB(r.Name); err != nil {
+			return nil, err
+		}
+		return []string{"db", "remote", "-name", r.Name, "-json"}, nil
+	case "db.remote":
+		if err := requireDB(r.Name); err != nil {
+			return nil, err
+		}
+		hosts := "none"
+		if len(r.Hosts) > 0 {
+			list, err := dbadmin.ParseHosts(strings.Join(r.Hosts, ","))
+			if err != nil {
+				return nil, err
+			}
+			hosts = strings.Join(list, ",")
+		}
+		return []string{"db", "remote", "-name", r.Name, "-hosts", hosts, "-apply"}, nil
 	case "db.pmadrop":
 		if !dbadmin.ValidTempName(r.User) {
 			return nil, fmt.Errorf("invalid temporary user %q", r.User)
@@ -627,14 +913,35 @@ func (r Request) Argv() ([]string, error) {
 			return nil, err
 		}
 		return []string{"backup", "create", "-site", r.Site, "-apply"}, nil
-	case "backup.prune":
+	case "backup.prune", "backup.keep":
 		if err := requireSite(r.Site); err != nil {
 			return nil, err
 		}
 		if r.Keep < 1 || r.Keep > 365 {
 			return nil, fmt.Errorf("keep must be between 1 and 365")
 		}
+		if r.Op == "backup.keep" {
+			return []string{"backup", "keep", "-site", r.Site, "-n", strconv.Itoa(r.Keep), "-apply"}, nil
+		}
 		return []string{"backup", "prune", "-site", r.Site, "-keep", strconv.Itoa(r.Keep), "-apply"}, nil
+	case "backup.local":
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		if r.Keep < 0 || r.Keep > 365 {
+			return nil, fmt.Errorf("local must be between 0 and 365")
+		}
+		return []string{"backup", "local", "-site", r.Site, "-n", strconv.Itoa(r.Keep), "-apply"}, nil
+	case "backup.localinfo":
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		return []string{"backup", "local", "-site", r.Site, "-json"}, nil
+	case "backup.keepinfo":
+		if err := requireSite(r.Site); err != nil {
+			return nil, err
+		}
+		return []string{"backup", "keep", "-site", r.Site, "-json"}, nil
 	case "notify.status", "notify.test", "notify.off", "notify.hub", "notify.chat", "notify.rules", "notify.noderules", "notify.pair", "notify.noderemove", "notify.agent":
 		return r.notifyArgv()
 	case "audit.list":
@@ -709,6 +1016,12 @@ func (r Request) addSite() ([]string, error) {
 		if r.Python != "" {
 			a = append(a, "-python", r.Python)
 		}
+	case site.Go:
+		if s.Entry == "" {
+			s.Entry = "app"
+		}
+		s.NodePort = 20000
+		a = append(a, "-entry", s.Entry)
 	case site.Proxy:
 		a = append(a, "-upstream", s.Upstream)
 	}
@@ -732,6 +1045,9 @@ func (r Request) sslArgv() ([]string, error) {
 	}
 	switch r.Op {
 	case "site.ssl":
+		if r.CFToken != "" {
+			return []string{"site", "ssl", "-name", r.Site, "-cf", "-apply"}, nil // the token goes on standard input
+		}
 		return []string{"site", "ssl", "-name", r.Site, "-apply"}, nil
 	case "site.ssloff":
 		return []string{"site", "ssl-off", "-name", r.Site, "-apply"}, nil
@@ -772,18 +1088,37 @@ func (r Request) setSite() ([]string, error) {
 		return nil, err
 	}
 	a := []string{"site", "set", "-name", r.Site}
+	if r.Op == "site.kind" {
+		switch site.Kind(r.FromKind) {
+		case site.Static, site.PHP, site.Node, site.Python, site.Go, site.Proxy:
+		default:
+			return nil, fmt.Errorf("unknown source kind %q", r.FromKind)
+		}
+		if r.Kind == r.FromKind {
+			return nil, fmt.Errorf("choose a different website type")
+		}
+		a = append(a, "-kind", r.Kind, "-from-kind", r.FromKind)
+	}
 	switch site.Kind(r.Kind) {
-	case site.Static, site.PHP, site.Node, site.Python:
+	case site.Static, site.PHP, site.Node, site.Python, site.Go:
 		if !site.ValidSubdir(r.RootSub) {
 			return nil, fmt.Errorf("web root %q: use folder names of letters, digits, '.', '_' and '-', separated by '/'", r.RootSub)
 		}
-		a = append(a, "-root-sub", r.RootSub)
+		if r.Op != "site.kind" || !r.KeepRoot {
+			a = append(a, "-root-sub", r.RootSub)
+		}
 	case site.Proxy:
 	default:
 		return nil, fmt.Errorf("unknown kind %q", r.Kind)
 	}
 	switch site.Kind(r.Kind) {
 	case site.PHP:
+		if !site.ValidPHPBackend(r.PHPBackend) {
+			return nil, fmt.Errorf("invalid PHP backend")
+		}
+		if r.PHPBackend != "" {
+			a = append(a, "-php-backend", r.PHPBackend)
+		}
 		if !site.ValidPHPVersion(r.PHP) {
 			return nil, fmt.Errorf("php version %q is not offered", r.PHP)
 		}
@@ -823,6 +1158,11 @@ func (r Request) setSite() ([]string, error) {
 			return nil, fmt.Errorf("memory %d MB must be 0 (the default) or between 64 and 8192", r.Mem)
 		}
 		a = append(a, "-python", r.Python, "-entry", r.Entry, "-port", strconv.Itoa(r.Port), "-mem", strconv.Itoa(r.Mem))
+	case site.Go:
+		if !site.ValidEntry(r.Entry) || (!site.ValidAppPort(r.Port) && !(r.Op == "site.kind" && r.Port == 0)) || !site.ValidMemMB(r.Mem) {
+			return nil, fmt.Errorf("invalid Go entry, port, or memory limit")
+		}
+		a = append(a, "-entry", r.Entry, "-port", strconv.Itoa(r.Port), "-mem", strconv.Itoa(r.Mem))
 	case site.Proxy:
 		if !site.ValidUpstream(r.Upstream) {
 			return nil, fmt.Errorf("upstream %q must be a plain http or https URL", r.Upstream)

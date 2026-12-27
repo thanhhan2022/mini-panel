@@ -19,6 +19,7 @@ const (
 	Node   Kind = "node"
 	Proxy  Kind = "proxy"
 	Python Kind = "python"
+	Go     Kind = "go"
 )
 
 // pythonVersionRe matches the minor version of a Python 3 interpreter such as "3.12". Python sites use the interpreters the
@@ -39,8 +40,9 @@ func ValidPythonEntry(e string) bool {
 // VenvDir is the virtual environment of a Python site. The site's own packages go here, never into the system's Python.
 func VenvDir(user string) string { return "/home/" + user + "/venv" }
 
-// PHPVersions are the versions offered. 8.6 is left out until it is confirmed as a stable release.
-var PHPVersions = []string{"7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"}
+// PHPVersions are the versions offered, oldest first. 8.6 is left out until it is confirmed as a stable release. 5.6 is for old
+// sites that cannot move yet; it has had no security fixes from PHP since 2019 (Sury still patches its Debian and Ubuntu packages).
+var PHPVersions = []string{"5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"}
 
 // NodeVersions are the Node.js major versions offered. Older ones are past end of life; the UI should warn.
 var NodeVersions = []string{"18", "20", "22", "24"}
@@ -54,15 +56,16 @@ type Site struct {
 	Root        string   // absolute document root
 	Hostnames   []string // the first one is the primary name
 	PHPVersion  string   // php only
-	NodePort    int      // node and python: the port the app listens on (named for the first kind that used it); 0 is a Unix socket (UsesSocket)
+	PHPBackend  string   // php only: empty/nginx (default) or apache (isolated per-site service)
+	NodePort    int      // node, python and Go: the port the app listens on (named for the first kind that used it); 0 is a Unix socket (UsesSocket)
 	NodeVersion string   // node only, a major version such as "22"
 	PyVersion   string   // python only, a minor version such as "3.12"
-	Entry       string   // node and python: start script relative to Root, such as "server.js"; python also accepts "-m module"
+	Entry       string   // start script or executable relative to Root; Python also accepts "-m module"
 	Upstream    string   // proxy only, an http or https URL
 	TLS         bool     // HTTPS is on; set once a certificate is installed
 	// Settings a person may change later (see settings.go).
 	PHPIni map[string]string // php only: the settings that differ from the defaults; validated against a fixed list
-	MemMB  int               // node and python: memory the app may use in MB; 0 is the default
+	MemMB  int               // memory the app may use in MB; 0 is the default
 	// The domain choices (see domain.go).
 	WWW       string // WWWOff, WWWBare or WWWWith
 	AllowHTTP bool   // with SSL on, still serve over plain HTTP instead of sending visitors to SSL
@@ -147,6 +150,12 @@ func (s Site) Validate() error {
 	for _, p := range s.validDomainFields() {
 		add("%s", p)
 	}
+	if s.PHPBackend != "" && (s.Kind != PHP || !ValidPHPBackend(s.PHPBackend)) {
+		add("PHP backend must be nginx or apache and belongs to PHP sites only")
+	}
+	if s.Apache() && s.CustomVhost != "" {
+		add("Apache hybrid requires the generated nginx vhost; reset the custom vhost first")
+	}
 	switch s.Kind {
 	case Static:
 	case PHP:
@@ -166,7 +175,7 @@ func (s Site) Validate() error {
 		if !slices.Contains(NodeVersions, s.NodeVersion) {
 			add("node version %q is not offered", s.NodeVersion)
 		}
-		if !entryRe.MatchString(s.Entry) || strings.Contains(s.Entry, "..") {
+		if !ValidEntry(s.Entry) {
 			add("entry %q must be a relative path to the start script", s.Entry)
 		}
 		if s.MemMB != 0 && (s.MemMB < 64 || s.MemMB > 8192) {
@@ -185,6 +194,16 @@ func (s Site) Validate() error {
 		if !ValidMemMB(s.MemMB) {
 			add("memory %d MB must be 0 (the default) or between 64 and 8192", s.MemMB)
 		}
+	case Go:
+		if !ValidAppPort(s.NodePort) {
+			add("invalid application port %d", s.NodePort)
+		}
+		if !ValidEntry(s.Entry) {
+			add("entry %q must be a relative path to the executable", s.Entry)
+		}
+		if !ValidMemMB(s.MemMB) {
+			add("memory %d MB must be 0 (the default) or between 64 and 8192", s.MemMB)
+		}
 	case Proxy:
 		if u, err := url.Parse(s.Upstream); err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
 			u.Host == "" || strings.ContainsAny(s.Upstream, " \t\r\n;{}\"'\\$") {
@@ -195,6 +214,18 @@ func (s Site) Validate() error {
 	}
 	return errors.Join(errs...)
 }
+
+// Apache reports whether this PHP site uses an isolated Apache backend.
+func (s Site) Apache() bool { return s.Kind == PHP && s.PHPBackend == "apache" }
+
+func ValidPHPBackend(v string) bool { return v == "" || v == "nginx" || v == "apache" }
+
+// ApacheSocket is root-owned and reachable only by the front-end web server.
+func ApacheSocket(name string) string { return "/run/mpn-apache-front/" + name + ".sock" }
+
+// ApachePHPSocket keeps PHP-FPM from inheriting the nginx socket's ownership and
+// permissions when it reloads after a backend change.
+func ApachePHPSocket(name string) string { return "/run/php/" + name + ".apache.sock" }
 
 // UsesSocket reports whether a node or python app listens on a Unix socket (AppSocket) instead of a TCP port: NodePort is 0. Sites
 // made from 1.2.0 on Debian and Ubuntu do; a socket cannot be reached by another account of the machine, a port on 127.0.0.1 can.
@@ -210,7 +241,7 @@ func AppSocket(name string) string { return AppSocketDir(name) + "/app.sock" }
 // ProxyTarget returns the URL nginx forwards to, or "" for kinds that are not proxied.
 func (s Site) ProxyTarget() string {
 	switch s.Kind {
-	case Node, Python:
+	case Node, Python, Go:
 		if s.UsesSocket() {
 			return "http://unix:" + AppSocket(s.Name) + ":"
 		}

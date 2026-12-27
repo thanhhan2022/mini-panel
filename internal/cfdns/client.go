@@ -234,6 +234,30 @@ type Zone struct {
 	Name string `json:"name"`
 }
 
+// ListZones returns the zones visible to the API token.
+func (c Client) ListZones(ctx context.Context) ([]Zone, error) {
+	var zones []Zone
+	for page := 1; page <= maxPages; page++ {
+		env, err := c.call(ctx, http.MethodGet, "/zones", url.Values{"per_page": {"50"}, "page": {fmt.Sprint(page)}}, nil)
+		if err != nil {
+			return nil, err
+		}
+		var batch []Zone
+		if err := json.Unmarshal(env.Result, &batch); err != nil {
+			return nil, &APIError{Kind: ErrNetwork, Message: "invalid zone list"}
+		}
+		for _, zone := range batch {
+			if idRe.MatchString(zone.ID) && zone.Name != "" {
+				zones = append(zones, zone)
+			}
+		}
+		if page >= env.ResultInfo.TotalPages {
+			return zones, nil
+		}
+	}
+	return nil, &APIError{Kind: ErrNetwork, Message: "too many zones in the token scope"}
+}
+
 // FindZone looks for the zone of domain: the domain itself, then each parent with at least two labels. Listing zones needs Zone:Read.
 func (c Client) FindZone(ctx context.Context, domain string) (Zone, error) {
 	name := cleanName(domain)
@@ -307,6 +331,15 @@ type createBody struct {
 	Proxied  *bool  `json:"proxied,omitempty"` // only A, AAAA and CNAME can be proxied
 }
 
+// DeleteRecord removes one record by its ID. The certificate check uses it for the TXT record it added itself, and nothing else.
+func (c Client) DeleteRecord(ctx context.Context, zoneID, recordID string) error {
+	if !idRe.MatchString(zoneID) || !idRe.MatchString(recordID) {
+		return &APIError{Kind: ErrNoZone, Message: "the zone or record id is not valid"}
+	}
+	_, err := c.call(ctx, http.MethodDelete, "/zones/"+zoneID+"/dns_records/"+recordID, nil, nil)
+	return err
+}
+
 // CreateRecord adds one record. A TXT value longer than 255 characters (a 2048-bit DKIM key is about 400) is sent as one string. Whether
 // Cloudflare splits it into 255-character pieces itself, as its dashboard does, has not been checked against the real API.
 func (c Client) CreateRecord(ctx context.Context, zoneID string, r Record) (Record, error) {
@@ -330,4 +363,17 @@ func (c Client) CreateRecord(ctx context.Context, zoneID string, r Record) (Reco
 		made = r
 	}
 	return made, nil
+}
+
+// UpdateRecord patches the editable fields and leaves record metadata unchanged.
+func (c Client) UpdateRecord(ctx context.Context, zoneID string, r Record) error {
+	if !idRe.MatchString(zoneID) || !idRe.MatchString(r.ID) {
+		return &APIError{Kind: ErrNoZone, Message: "the zone or record id is not valid"}
+	}
+	b := createBody{Type: r.Type, Name: cleanName(r.Name), Content: r.Content, Priority: r.Priority, TTL: r.TTL}
+	if r.Type == "A" || r.Type == "AAAA" || r.Type == "CNAME" {
+		b.Proxied = &r.Proxied
+	}
+	_, err := c.call(ctx, http.MethodPatch, "/zones/"+zoneID+"/dns_records/"+r.ID, nil, b)
+	return err
 }

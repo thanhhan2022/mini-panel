@@ -12,6 +12,8 @@ import (
 type svcGroup struct {
 	Key   string
 	Items []services.Item
+	// LegacyAuth says a version of the group can still be installed that turns on the old password plugin of MySQL.
+	LegacyAuth bool
 }
 
 // svcView is what the Services page draws.
@@ -20,10 +22,10 @@ type svcView struct {
 	Error  string
 }
 
-// svcOrder is the order of the blocks. A group with no rows is not drawn.
-var svcOrder = []string{services.GroupService, services.GroupDatabase, services.GroupPHP, services.GroupNode, services.GroupTool}
+// svcOrder is the order of the blocks. The Apache group also explains its empty state.
+var svcOrder = []string{services.GroupService, services.GroupApache, services.GroupDatabase, services.GroupPHP, services.GroupNode, services.GroupCache, services.GroupTool}
 
-func (s *Server) servicesPages(mux *http.ServeMux) {
+func (s *Server) servicesPages(mux routeMux) {
 	mux.HandleFunc("GET /services", s.auth(s.servicesPage))
 	// Stopping a service asks first: a stopped database or PHP-FPM takes the websites that use it down.
 	mux.HandleFunc("GET /services/{key}/stop", s.auth(s.serviceStopConfirm))
@@ -42,9 +44,10 @@ func (s *Server) servicesPage(w http.ResponseWriter, r *http.Request, ss webauth
 		for _, it := range items {
 			if it.Group == g {
 				grp.Items = append(grp.Items, it)
+				grp.LegacyAuth = grp.LegacyAuth || (it.Installable && it.Note == "legacyauth")
 			}
 		}
-		if len(grp.Items) > 0 {
+		if len(grp.Items) > 0 || (g == services.GroupApache && v.Error == "") {
 			v.Groups = append(v.Groups, grp)
 		}
 	}
@@ -85,7 +88,15 @@ func (s *Server) serviceAct(w http.ResponseWriter, r *http.Request, ss webauth.S
 		req, title = ctl.Request{Op: "services.install", SvcKey: key}, T("act.svc.install", key)
 		if series := r.PostFormValue("series"); series != "" {
 			// Only a database server has a version to choose. The helper checks the shape again and the plan checks the release offers it.
-			if (key != "mariadb" && key != "mysql") || services.ValidSeries(series) != nil {
+			// MariaDB and MySQL versions look like 11.8; PostgreSQL's are a major number such as 17.
+			ok := false
+			switch key {
+			case "mariadb", "mysql":
+				ok = services.ValidSeries(series) == nil
+			case services.Postgres:
+				ok = services.ValidPGSeries(series) == nil
+			}
+			if !ok {
 				s.refuseTo(w, ss, "/services", T("err.nothing"), T("svc.err.series"))
 				return
 			}

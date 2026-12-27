@@ -96,6 +96,7 @@ type check struct {
 
 type confirm struct {
 	Checks                                 []check // boxes the user can untick, such as what to restore
+	Radios                                 []check // one choice of several, all with the same Name
 	Back                                   string  // where the cancel link goes; the site list when empty
 	Title, Warning, Action, Expect, Button string
 	Hidden                                 map[string]string
@@ -161,10 +162,15 @@ func (s *Server) runText(r *http.Request, T translator, title string, reqs ...ct
 
 func (s *Server) show(w http.ResponseWriter, status int, ss webauth.Session, v view) {
 	v.User, v.CSRF = ss.User, ss.CSRF
+	v.Can = s.canFunc(ss, v.Site.Name)
+	v.Admin = s.isAdmin(ss)
+	if v.UpNotice == nil {
+		v.UpNotice = s.noticeFor(v.Page)
+	}
 	s.render(w, status, v)
 }
 
-func (s *Server) sitePages(mux *http.ServeMux) {
+func (s *Server) sitePages(mux routeMux) {
 	mux.HandleFunc("GET /sites/new", s.auth(s.newSitePage))
 	mux.HandleFunc("POST /sites/add", s.auth(s.addSite))
 	mux.HandleFunc("POST /sites/apply", s.auth(s.applySite))
@@ -173,7 +179,21 @@ func (s *Server) sitePages(mux *http.ServeMux) {
 }
 
 func (s *Server) sitesPage(w http.ResponseWriter, r *http.Request, ss webauth.Session) {
-	T := translatorForWriter(w)
+	v := s.siteList(translatorForWriter(w), ss)
+	v.SiteQuery = strings.TrimSpace(r.URL.Query().Get("q"))
+	if query := strings.ToLower(v.SiteQuery); query != "" {
+		matches := v.Sites[:0]
+		for _, row := range v.Sites {
+			if strings.Contains(strings.ToLower(row.Name+" "+strings.Join(row.Hostnames, " ")), query) {
+				matches = append(matches, row)
+			}
+		}
+		v.Sites = matches
+	}
+	s.show(w, 200, ss, v)
+}
+
+func (s *Server) siteList(T translator, ss webauth.Session) view {
 	v := view{Page: "sites", PHPVersions: site.PHPVersions, NodeVersions: site.NodeVersions}
 	resp, err := s.askText(T, ctl.Request{Op: "site.list"})
 	switch {
@@ -186,14 +206,22 @@ func (s *Server) sitesPage(w http.ResponseWriter, r *http.Request, ss webauth.Se
 			v.Error = T("err.badanswer")
 		}
 	}
-	s.show(w, 200, ss, v)
+	// A delegated user sees only the websites a role is given on.
+	shown := v.Sites[:0]
+	for _, row := range v.Sites {
+		if s.siteVisible(ss, row.Name) {
+			shown = append(shown, row)
+		}
+	}
+	v.Sites = shown
+	return v
 }
 
 func splitHosts(v string) []string {
 	return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 }
 
-var siteKinds = []string{"php", "node", "python", "static", "proxy"}
+var siteKinds = []string{"php", "node", "python", "go", "static", "proxy"}
 
 // installedPHP and installedNode are the versions the form may offer: the ones on this machine, or every known one when the
 // server was not told where to look (a test, or a build that does not know the machine).
@@ -299,18 +327,6 @@ func (s *Server) addSite(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 			return
 		}
 	}
-	password := r.PostFormValue("password")
-	if password == "" {
-		var err error
-		if password, err = dbadmin.NewPassword(); err != nil {
-			nothing(err.Error())
-			return
-		}
-	}
-	if !dbadmin.ValidPassword(password) {
-		nothing(T("err.password"))
-		return
-	}
 	// A name or an account that another website already holds is refused here, before anything is created, so that no
 	// half-made site is left behind.
 	var rows []siteRow
@@ -328,6 +344,18 @@ func (s *Server) addSite(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 				return
 			}
 		}
+	}
+	password := r.PostFormValue("password")
+	if password == "" {
+		var err error
+		if password, err = dbadmin.NewPassword(); err != nil {
+			nothing(err.Error())
+			return
+		}
+	}
+	if !dbadmin.ValidPassword(password) {
+		nothing(T("err.password"))
+		return
 	}
 	res := s.runText(r, T, T("act.site.create", name),
 		ctl.Request{Op: "site.add", Site: name, User: user, Kind: r.PostFormValue("kind"), Hosts: hosts, PHP: r.PostFormValue("php"),

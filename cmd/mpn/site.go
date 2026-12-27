@@ -94,13 +94,19 @@ func runSite(args []string) {
 		siteRenew(args[1:])
 	case "mkroot":
 		siteMkroot(args[1:])
+	case "cache":
+		siteCache(args[1:])
+	case "pm2":
+		sitePM2(args[1:])
+	case "deploy":
+		siteDeploy(args[1:])
 	default:
 		siteUsage()
 	}
 }
 
 func siteUsage() {
-	fmt.Fprintln(os.Stderr, "usage: mpn site <add|list|show|delete|apply|set|info|domain|vhost|remove|access|ssl|ssl-renew> [flags]   (add -h for the flags)")
+	fmt.Fprintln(os.Stderr, "usage: mpn site <add|list|show|delete|apply|set|info|domain|vhost|remove|access|ssl|ssl-renew|pm2|deploy> [flags]   (add -h for the flags)")
 	os.Exit(2)
 }
 
@@ -114,13 +120,14 @@ func openStore(path string) *store.Store {
 func siteAdd(args []string) {
 	fs := flag.NewFlagSet("site add", flag.ExitOnError)
 	db := fs.String("db", defaultDB, "database path")
-	kind := fs.String("kind", "php", "static, php, node, python or proxy")
+	kind := fs.String("kind", "php", "static, php, node, python, go or proxy")
 	var hosts hostList
 	fs.Var(&hosts, "host", "hostname, repeat for aliases (the first is primary)")
 	var s site.Site
 	fs.StringVar(&s.Name, "name", "", "site name")
 	fs.StringVar(&s.User, "user", "", "system user (default: the site name)")
 	fs.StringVar(&s.Root, "root", "", "document root (default: /home/<user>/htdocs)")
+	fs.StringVar(&s.PHPBackend, "php-backend", "", "PHP backend: nginx (default) or isolated apache (experimental, Debian/Ubuntu, EL9/EL10)")
 	fs.StringVar(&s.PHPVersion, "php", "8.4", "PHP version, php sites only")
 	fs.StringVar(&s.NodeVersion, "node", "22", "Node.js major version, node sites only")
 	fs.StringVar(&s.PyVersion, "python", "", "Python 3 minor version such as 3.12, python sites only (default: the system's python3)")
@@ -141,6 +148,10 @@ func siteAdd(args []string) {
 	st := openStore(*db)
 	defer st.Close()
 	switch s.Kind {
+	case site.Go:
+		if s.Entry == "" {
+			s.Entry = "app"
+		}
 	case site.Node:
 		if s.Entry == "" {
 			s.Entry = "server.js"
@@ -155,7 +166,7 @@ func siteAdd(args []string) {
 	}
 	// From 1.2.0 an app listens on a Unix socket unless a port is asked for (-port N). On the RHEL family it keeps a port: nginx
 	// there runs as httpd_t, and connecting to a socket of an app in another domain needs a policy of its own, not written yet.
-	if (s.Kind == site.Node || s.Kind == site.Python) && s.NodePort == 0 && (*usePort || distro.IsEL()) {
+	if s.NodePort == 0 && (s.Kind == site.Go || ((s.Kind == site.Node || s.Kind == site.Python) && (*usePort || distro.IsEL()))) {
 		p, err := st.AllocNodePort(nodePortLo, nodePortHi)
 		fail(err)
 		s.NodePort = p
@@ -166,6 +177,7 @@ func siteAdd(args []string) {
 		}
 	}
 	fail(st.AddSite(s))
+	fail(syncFront(st))
 	saved, err := st.GetSite(s.Name)
 	fail(err)
 	fmt.Printf("# site %q saved in %s (nothing was written to the system)\n\n", saved.Name, *db)
@@ -209,6 +221,8 @@ func siteList(args []string) {
 			detail = fmt.Sprintf("node %s %s", s.NodeVersion, listensOn(s))
 		case site.Python:
 			detail = fmt.Sprintf("python %s %s", s.PyVersion, listensOn(s))
+		case site.Go:
+			detail = listensOn(s)
 		case site.Proxy:
 			detail = s.Upstream
 		}
@@ -243,6 +257,7 @@ func siteDelete(args []string) {
 	st := openStore(*db)
 	defer st.Close()
 	fail(st.DeleteSite(*name))
+	fail(syncFront(st))
 	fmt.Printf("site %q removed from the database (no files, users or services were touched)\n", *name)
 }
 
@@ -260,9 +275,15 @@ func printArtifacts(s site.Site, r renderFlags) error {
 	switch s.Kind {
 	case site.PHP:
 		p := tune.New(tune.Input{RAMMB: *r.ram, CPUs: 1})
-		fmt.Printf("# --- %s%s.conf\n%s", distro.PHPPoolDir(s.PHPVersion), s.Name, p.PHPPool(s.Name, s.User, provision.PHPSocket(s.Name)))
+		fmt.Printf("# --- %s%s.conf\n%s", distro.PHPPoolDir(s.PHPVersion), s.Name, provision.PHPPool(s, provision.Options{Profile: p}))
 	case site.Node:
 		u, err := unit.Node(s, *r.nodeMem)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("# --- /etc/systemd/system/%s\n%s", unit.Name(s), u)
+	case site.Go:
+		u, err := unit.Go(s, *r.nodeMem)
 		if err != nil {
 			return err
 		}

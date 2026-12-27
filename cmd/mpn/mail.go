@@ -18,7 +18,7 @@ import (
 )
 
 func mailUsage() {
-	fmt.Fprintln(os.Stderr, "usage: mpn mail <status|enable|disable|ssl|webmail|records|domain-add|domain-del|box-add|box-del|box-passwd|box-quota|alias-set|alias-del> [flags]   (add -h for the flags)")
+	fmt.Fprintln(os.Stderr, "usage: mpn mail <status|enable|disable|ssl|webmail|autoconfig|records|domain-add|domain-del|box-add|box-del|box-passwd|box-quota|alias-set|alias-del> [flags]   (add -h for the flags)")
 	os.Exit(2)
 }
 
@@ -131,12 +131,18 @@ func currentMail(st *store.Store) mailStatus {
 		}
 	}
 	doms, _ := st.MailDomains()
+	var senderIPv4 string
+	if len(doms) > 0 {
+		if ips := publicIPv4s(); len(ips) == 1 {
+			senderIPv4 = ips[0]
+		}
+	}
 	for _, d := range doms {
 		info := mailDomainInfo{Name: d.Name, HasKey: d.HasKey, Mailboxes: d.Mailboxes, Aliases: d.Aliases, Records: []mail.Record{}}
 		if d.HasKey && host != "" {
 			if key, err := st.MailDKIMKey(d.Name); err == nil {
 				if txt, err := mail.DKIMTextFromPrivate(key); err == nil {
-					info.Records = mail.Records(d.Name, host, mail.DefaultSelector, txt)
+					info.Records = mail.Records(d.Name, host, mail.DefaultSelector, txt, senderIPv4)
 				}
 			}
 		}
@@ -265,6 +271,36 @@ func runMail(args []string) {
 		}
 		return
 
+	case "autoconfig":
+		on, err := st.MailOn()
+		fail(err)
+		if !on {
+			fail(errors.New("mail-off: turn mail on first"))
+		}
+		state, err := st.MailState()
+		fail(err)
+		if *apply {
+			if *domain != "" {
+				fail(errors.New("-apply refreshes all mail domains; omit -domain"))
+			}
+			requireLinuxRoot()
+			plan, err := mail.AutoconfigPlan(state)
+			fail(err)
+			fail(runPlanQuiet(plan))
+			fail(syncMailDiscovery(st))
+			return
+		}
+		fail(mail.ValidDomain(*domain))
+		for _, d := range state.Domains {
+			if d == *domain {
+				text, err := mail.AutoconfigXML(d, state.Host)
+				fail(err)
+				fmt.Print(text)
+				return
+			}
+		}
+		fail(fmt.Errorf("the domain %s is not set up for mail", *domain))
+
 	case "records":
 		fail(mail.ValidDomain(*domain))
 		s := currentMail(st)
@@ -333,6 +369,7 @@ func runMail(args []string) {
 		fail(err)
 		fail(runPlanQuiet(setup))
 		fail(st.SetMailOn(true))
+		fail(syncFront(st))
 		fail(mailFirewallOpen(st))
 		fmt.Printf("mail is on for %s\n", h)
 
@@ -412,6 +449,7 @@ func runMail(args []string) {
 			_ = st.DeleteMailDomain(*domain)
 			fail(fmt.Errorf("the change was undone: %w", err))
 		}
+		fail(syncMailDiscovery(st))
 		fmt.Printf("mail domain %s added\n", *domain)
 
 	case "domain-del":
@@ -427,6 +465,7 @@ func runMail(args []string) {
 		if *purge {
 			fail(runPlanQuiet(installer.Plan{{Name: "delete stored mail", Actions: []installer.Action{installer.Run("rm", "-rf", "--", mail.MailRoot+"/"+*domain)}}}))
 		}
+		fail(syncMailDiscovery(st))
 		fmt.Printf("mail domain %s removed\n", *domain)
 
 	case "box-add":

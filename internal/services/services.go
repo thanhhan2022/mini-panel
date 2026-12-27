@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"mpn/internal/apache"
 	"mpn/internal/distro"
 	"mpn/internal/installer"
 	"mpn/internal/monitor"
@@ -27,9 +28,11 @@ const (
 // The groups of the page, in the order it draws them.
 const (
 	GroupService  = "service"
+	GroupApache   = "apache"
 	GroupDatabase = "database"
 	GroupPHP      = "php"
 	GroupNode     = "node"
+	GroupCache    = "cache"
 	GroupTool     = "tool"
 )
 
@@ -55,10 +58,33 @@ var Defs = []Def{
 	{Key: "dovecot", Label: "Dovecot", Group: GroupService, Units: []string{"dovecot.service"}, Actions: []string{Start, Stop, Restart, Reload}, Link: "/email"},
 	{Key: "opendkim", Label: "OpenDKIM", Group: GroupService, Units: []string{"opendkim.service"}, Actions: []string{Start, Stop, Restart}, Link: "/email"},
 	{Key: "notify", Label: "Telegram (mpn-notify)", Group: GroupService, Units: []string{"mpn-notify.service"}, Actions: []string{Start, Stop, Restart}, Link: "/notify"},
+	// PostgreSQL is a server of its own beside MariaDB or MySQL. Debian and Ubuntu run one cluster per version (postgresql@18-main), the
+	// RHEL family one unit per version (postgresql-18).
+	{Key: Postgres, Label: "PostgreSQL", Group: GroupDatabase, Units: []string{"postgresql@18-main.service", "postgresql@17-main.service", "postgresql-18.service", "postgresql-17.service"}, Actions: []string{Start, Stop, Restart, Reload}},
 }
 
-// PhpMyAdmin is not a unit: it is files and a pool of PHP-FPM, installed by the panel and opened from the Databases tab.
-const PhpMyAdmin = "phpmyadmin"
+// PhpMyAdmin is not a unit: it is files and a pool of PHP-FPM, installed by the panel and opened from the Databases tab. Adminer is the
+// same for PostgreSQL, and is installed together with it.
+const (
+	PhpMyAdmin = "phpmyadmin"
+	Adminer    = "adminer"
+	Postgres   = "postgresql"
+	// Redis and Memcached are programs here; each website that wants one runs its own server (see installer/cache.go), so the rows have
+	// no start or stop of their own.
+	Redis     = "redis"
+	Memcached = "memcached"
+)
+
+// PGSeries are the major versions of PostgreSQL the panel installs.
+var PGSeries = []string{"17", "18"}
+
+// ValidPGSeries reports whether v is one of them.
+func ValidPGSeries(v string) error {
+	if !slices.Contains(PGSeries, v) {
+		return fmt.Errorf("PostgreSQL version %q must be one of %s", v, strings.Join(PGSeries, ", "))
+	}
+	return nil
+}
 
 var phpActions = []string{Start, Stop, Restart, Reload}
 
@@ -107,7 +133,8 @@ func ValidAction(key, action string) error {
 // ValidInstall reports whether key is something the panel can install: the database browser, a PHP or Node.js version, or a database
 // server.
 func ValidInstall(key string) error {
-	if key == PhpMyAdmin || key == "mariadb" || key == "mysql" {
+	switch key {
+	case PhpMyAdmin, Adminer, Postgres, Redis, Memcached, "mariadb", "mysql":
 		return nil
 	}
 	if _, ok := phpVersion(key); ok {
@@ -119,10 +146,13 @@ func ValidInstall(key string) error {
 	return fmt.Errorf("the panel cannot install %q", key)
 }
 
-// ValidRemove reports whether key is something the panel removes: a PHP or Node.js version, the database browser or fail2ban. The
-// database servers and the mail programs are never removed from the panel: their data would go with them.
+// ValidRemove reports whether key is something the panel removes: a PHP or Node.js version, fail2ban, Redis, Memcached or
+// PostgreSQL (with Adminer, which has no button of its own: it goes with the server it is for). phpMyAdmin has none either: it is
+// part of the database server, and goes with it. MariaDB, MySQL and the mail programs
+// are never removed from the panel.
 func ValidRemove(key string) error {
-	if key == PhpMyAdmin || key == "fail2ban" {
+	switch key {
+	case "fail2ban", Redis, Memcached, Postgres:
 		return nil
 	}
 	if _, ok := phpVersion(key); ok {
@@ -168,7 +198,8 @@ type Item struct {
 	Actions     []string `json:"actions,omitempty"`
 	Installable bool     `json:"installable"`
 	Version     string   `json:"version,omitempty"`
-	Needs       string   `json:"needs,omitempty"` // what is missing for an install: "panel", "database" or "legacyauth"
+	Needs       string   `json:"needs,omitempty"` // what is missing for an install: "panel" or "database"
+	Note        string   `json:"note,omitempty"`  // what an install also changes: "legacyauth" (MySQL gets the old password plugin)
 	Link        string   `json:"link,omitempty"`  // the page that sets this program up
 	// Removable says the row has a button to remove it; UsedBy are the websites that keep it (the button is then off).
 	Removable bool     `json:"removable,omitempty"`
@@ -196,8 +227,12 @@ type Probe struct {
 	Node     []string // the installed Node.js major versions
 	Exists   func(path string) bool
 	ReadFile func(path string) (string, error)
-	Series   func(engine string) []string // the versions of "mariadb" or "mysql" this release offers; nil leaves the choice out
+	Series   func(engine string) []string // the versions of "mariadb", "mysql" or "postgresql" this release offers; nil leaves the choice out
 	Sites    []site.Site                  // the websites, for what keeps a version in use
+	// Caches are the websites that run their own Redis or Memcached, by kind.
+	Caches map[string][]string
+	// PGSites are the websites with a database on PostgreSQL; the server cannot be removed while there are any.
+	PGSites []string
 }
 
 // panelConf is the file the panel's nginx block is written to; it is there on every machine the panel was installed on.
@@ -216,12 +251,16 @@ func (p Probe) unit(key string) (id, state string) {
 // Status lists what is installed and what could be installed. Versions are listed newest first.
 func Status(p Probe) []Item {
 	var out []Item
-	dbID := ""
+	dbID, pgID := "", ""
 	for _, d := range Defs {
 		id, st := p.unit(d.Key)
 		switch {
 		case id != "":
 			label := d.Label
+			if d.Key == Postgres {
+				pgID = id
+				label = "PostgreSQL " + pgVersionOf(id)
+			}
 			if d.Key == "database" {
 				dbID = id
 				if l := map[string]string{"mariadb.service": "MariaDB", "mysql.service": "MySQL", "mysqld.service": "MySQL"}[id]; l != "" {
@@ -233,6 +272,29 @@ func Status(p Probe) []Item {
 			out = append(out, Item{Key: d.Key, Label: d.Label, Group: d.Group, Link: d.Link})
 		}
 	}
+	for _, website := range p.Sites {
+		if !website.Apache() || !site.ValidName(website.Name) {
+			continue
+		}
+		unit := apache.Unit(website)
+		engineID, engineState := p.State(unit)
+		socketID, socketState := p.State(apache.Front(website) + ".socket")
+		state := "inactive"
+		switch {
+		case engineState == "failed" || socketState == "failed":
+			state = "failed"
+		case engineID == "" || socketID == "" || engineState == "" || socketState == "":
+			state = "unavailable"
+		case engineState == "active" && socketState == "active":
+			state = "active"
+		case engineState == "activating" || socketState == "activating":
+			state = "activating"
+		}
+		out = append(out, Item{
+			Key: unit, Label: website.Name, Group: GroupApache, Installed: engineID != "",
+			Unit: unit, State: state, Active: state == "active", Link: "/sites/" + website.Name,
+		})
+	}
 	if dbID == "" { // the only time a database server is offered: with one on the machine there is nothing to choose
 		for _, e := range []struct{ key, label string }{{"mariadb", "MariaDB"}, {"mysql", "MySQL"}} {
 			it := Item{Key: e.key, Label: e.label, Group: GroupDatabase, Installable: true}
@@ -242,16 +304,34 @@ func Status(p Probe) []Item {
 			out = append(out, it)
 		}
 	}
+	if pgID == "" { // PostgreSQL is offered beside MariaDB or MySQL, in the version chosen; Adminer comes with it
+		it := Item{Key: Postgres, Label: "PostgreSQL", Group: GroupDatabase, Installable: true}
+		if p.Series != nil {
+			it.Series, it.DefaultSeries = p.Series(Postgres), osinfo.DefaultSeries(Postgres)
+		}
+		out = append(out, it)
+	}
+	for _, c := range []struct{ key, label string }{{Redis, "Redis"}, {Memcached, "Memcached"}} {
+		it := Item{Key: c.key, Label: c.label, Group: GroupCache}
+		for _, b := range installer.CacheBinaries(c.key) {
+			if p.Exists(b) {
+				it.Installed = true
+			}
+		}
+		it.Installable = !it.Installed
+		it.UsedBy = append(it.UsedBy, p.Caches[c.key]...)
+		out = append(out, it)
+	}
 	for _, v := range slices.Backward(site.PHPVersions) {
 		it := Item{Key: PHPKey(v), Label: "PHP-FPM " + v, Group: GroupPHP}
 		if id, st := p.State(phpUnit(v)); id != "" {
 			it.Installed, it.Unit, it.State, it.Active, it.Actions = true, id, st, st == "active", phpActions
-		} else if v < "7.4" && (dbID == "mysql.service" || dbID == "mysqld.service") {
-			// PHP before 7.4 cannot sign in to MySQL 8 unless the server is set up for the old password plugin, which the installer
-			// does only together with the database. Adding that later is not done from here.
-			it.Needs = "legacyauth"
 		} else {
 			it.Installable = true
+			if v < "7.4" && (dbID == "mysql.service" || dbID == "mysqld.service") {
+				// PHP before 7.4 signs in to MySQL 8 only with the old password plugin; the install turns it on when it is off.
+				it.Note = "legacyauth"
+			}
 		}
 		out = append(out, it)
 	}
@@ -278,6 +358,20 @@ func Status(p Probe) []Item {
 		pma.Installable = true
 	}
 	out = append(out, pma)
+	adm := Item{Key: Adminer, Label: "Adminer", Group: GroupTool}
+	if p.Exists(installer.AdminerVersionFile) {
+		adm.Installed = true
+		if v, err := p.ReadFile(installer.AdminerVersionFile); err == nil {
+			adm.Version = strings.TrimSpace(v)
+		}
+	} else if !p.Exists(panelConf) {
+		adm.Needs = "panel"
+	} else if pgID == "" {
+		adm.Needs = "postgres"
+	} else {
+		adm.Installable = true
+	}
+	out = append(out, adm)
 	for i := range out {
 		it := &out[i]
 		if !it.Installed || ValidRemove(it.Key) != nil {
@@ -292,6 +386,25 @@ func Status(p Probe) []Item {
 		if it.Key == PHPKey("8.3") && pma.Installed {
 			it.UsedBy = append(it.UsedBy, "phpMyAdmin")
 		}
+		if it.Key == PHPKey("8.3") && adm.Installed {
+			it.UsedBy = append(it.UsedBy, "Adminer")
+		}
+		if it.Key == Postgres {
+			it.UsedBy = append(it.UsedBy, p.PGSites...)
+		}
 	}
 	return out
 }
+
+// pgVersionOf reads the major version out of the unit of PostgreSQL ("postgresql@18-main.service", "postgresql-17.service").
+func pgVersionOf(unit string) string {
+	for _, v := range PGSeries {
+		if strings.Contains(unit, "@"+v+"-") || strings.Contains(unit, "-"+v+".") {
+			return v
+		}
+	}
+	return ""
+}
+
+// PGVersionOf is pgVersionOf for the command line.
+func PGVersionOf(unit string) string { return pgVersionOf(unit) }

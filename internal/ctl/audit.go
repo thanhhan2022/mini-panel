@@ -115,6 +115,9 @@ func (r Request) AuditDetail() string {
 		if r.Files {
 			add("files", "yes")
 		}
+	case "site.kind":
+		add("from", r.FromKind)
+		add("to", r.Kind)
 	case "site.set":
 		if len(r.PHPIni) > 0 {
 			keys := make([]string, 0, len(r.PHPIni))
@@ -145,6 +148,8 @@ func (r Request) Dangerous() bool {
 		return !r.SecOn
 	case "site.access":
 		return r.Enable // a password for logging in as the site's account
+	case "db.remote":
+		return len(r.Hosts) > 0 // a database opened to other machines
 	case "services.control":
 		return r.SvcAction == "stop"
 	case "port.set", "port.finish":

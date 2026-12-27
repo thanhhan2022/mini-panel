@@ -3,6 +3,10 @@ package web
 // Simplified Chinese text of the overview of a site: its state and its settings.
 func init() {
 	for k, v := range map[string]string{
+		"ov.php.backend":      "PHP Web 服务器",
+		"ov.php.backend.hint": "Debian/Ubuntu、EL9/EL10 实验功能：每个网站独立运行 Apache，支持受限的 .htaccess 指令。会增加服务和内存占用；不包含 PHP-FPM 和数据库内存。默认仍为 Nginx。 切换回 Nginx 将忽略 .htaccess；请先迁移重写和访问控制规则。",
+		"set.err.backend":     "请选择 nginx 或 apache。",
+
 		"ov.status":                 "状态",
 		"ov.running":                "运行中",
 		"ov.stopped":                "已停止",
@@ -59,6 +63,10 @@ func init() {
 		"hd.copy":                   "复制 %s",
 		"hd.copied":                 "已复制",
 		"hd.sections":               "网站各项",
+		"sgroup.site":               "网站",
+		"sgroup.data":               "数据",
+		"sgroup.run":                "运行",
+		"sgroup.advanced":           "高级",
 		"hd.https.on":               "已启用 SSL",
 		"hd.https.off":              "未启用 SSL",
 		"ov.python.title":           "Python",

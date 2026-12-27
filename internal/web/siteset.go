@@ -29,6 +29,7 @@ type siteInfo struct {
 	DiskBytes     int64             `json:"disk_bytes"`
 	DiskCut       bool              `json:"disk_cut"`
 	LastBackup    string            `json:"last_backup"`
+	PHPBackend    string            `json:"php_backend"`
 	PHPVersion    string            `json:"php_version"`
 	PHPValues     map[string]string `json:"php_values"`
 	PHPSet        map[string]string `json:"php_set"`
@@ -127,13 +128,19 @@ func withCurrent(installed []string, cur string) []string {
 // settingsRequest reads the settings form of a site into a request for the helper. The kind comes from the stored site, never
 // from the form. Every value is checked here too, so that a mistake is explained in Vietnamese next to its name.
 func (s *Server) settingsRequest(r *http.Request, row siteRow, info siteInfo) (ctl.Request, string) {
+	return s.siteSettingsRequest(r, ctl.Request{Op: "site.set", Site: row.Name, Kind: row.Kind}, info)
+}
+
+func (s *Server) siteSettingsRequest(r *http.Request, req ctl.Request, info siteInfo) (ctl.Request, string) {
 	T := translatorForRequest(r)
-	req := ctl.Request{Op: "site.set", Site: row.Name, Kind: row.Kind}
 	get := func(k string) string { return strings.TrimSpace(r.PostFormValue(k)) }
-	kind := site.Kind(row.Kind)
+	kind := site.Kind(req.Kind)
 	if kind != site.Proxy {
 		if info.RootOutside {
-			return req, T("set.err.rootoutside")
+			if req.Op != "site.kind" {
+				return req, T("set.err.rootoutside")
+			}
+			req.KeepRoot = true
 		}
 		req.RootSub = strings.Trim(get("root_sub"), "/")
 		if !site.ValidSubdir(req.RootSub) {
@@ -142,6 +149,10 @@ func (s *Server) settingsRequest(r *http.Request, row siteRow, info siteInfo) (c
 	}
 	switch kind {
 	case site.PHP:
+		req.PHPBackend = get("php_backend")
+		if !site.ValidPHPBackend(req.PHPBackend) {
+			return req, T("set.err.backend")
+		}
 		req.PHP = get("php")
 		if !site.ValidPHPVersion(req.PHP) || !slices.Contains(withCurrent(info.InstalledPHP, info.PHPVersion), req.PHP) {
 			return req, T("set.err.php", req.PHP)
@@ -194,6 +205,24 @@ func (s *Server) settingsRequest(r *http.Request, row siteRow, info siteInfo) (c
 				return req, T("set.err.mem")
 			}
 		}
+	case site.Go:
+		req.Entry, req.Port = get("entry"), info.Port
+		if req.Op == "site.kind" {
+			var err error
+			if req.Port, err = appPortField(get("port")); err != nil {
+				return req, T("set.err.port")
+			}
+		}
+		if !site.ValidEntry(req.Entry) {
+			return req, T("set.err.entry")
+		}
+		if m := get("mem"); m != "" {
+			v, err := strconv.Atoi(m)
+			if err != nil || !site.ValidMemMB(v) {
+				return req, T("set.err.mem")
+			}
+			req.Mem = v
+		}
 	case site.Proxy:
 		req.Upstream = get("upstream")
 		if !site.ValidUpstream(req.Upstream) {
@@ -245,4 +274,35 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, ss webauth
 		res.Error = fmt.Sprintf("%s %s", res.Error, T("set.restored"))
 	}
 	s.finish(w, r, res)
+}
+
+func (s *Server) changeSiteKind(w http.ResponseWriter, r *http.Request, ss webauth.Session) {
+	T := translatorForWriter(w)
+	row, status, message := s.findSiteText(T, r.PathValue("name"))
+	if status != 0 {
+		http.Error(w, message, status)
+		return
+	}
+	target := r.PostFormValue("kind")
+	if r.PostFormValue("from_kind") != row.Kind || target == row.Kind || !slices.Contains(siteKinds, target) {
+		http.Error(w, T("err.kind"), http.StatusBadRequest)
+		return
+	}
+	back := siteTab(row.Name, "")
+	o, problem := s.loadOverviewText(T, row)
+	if problem != "" {
+		s.refuseTo(w, ss, back, T("kind.change"), problem)
+		return
+	}
+	req, problem := s.siteSettingsRequest(r, ctl.Request{Op: "site.kind", Site: row.Name, Kind: target, FromKind: row.Kind}, o.siteInfo)
+	if problem != "" {
+		s.refuseTo(w, ss, back+"?change_kind="+target+"#change-kind", T("kind.change"), problem)
+		return
+	}
+	result := s.runText(r, T, T("kind.change"), req)
+	result.Back = back
+	if !result.OK {
+		result.Back += "?change_kind=" + target + "#change-kind"
+	}
+	s.finish(w, r, result)
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"mpn/internal/installer"
+	"mpn/internal/site"
 )
 
 func probe(units map[string]string, files map[string]string, node ...string) Probe {
@@ -74,7 +75,7 @@ func TestOnlyTheListedServicesAndActionsAreAccepted(t *testing.T) {
 	bad := [][2]string{
 		{"nginx", Stop},                  // stopping nginx would cut the panel off
 		{"mpn-web", Stop}, {"ssh", Stop}, // not in the list at all
-		{"redis", Start}, {"memcached", Start}, // not something mpn installs or manages
+		{"redis", Start}, {"memcached", Start}, // each website runs its own; the program itself has no unit to control here
 		{"opendkim", Reload},   // OpenDKIM has no reload here
 		{"php-9.9", Restart},   // not a PHP version the panel knows
 		{"php-8.4; id", Start}, // a key is never used as a command
@@ -89,12 +90,17 @@ func TestOnlyTheListedServicesAndActionsAreAccepted(t *testing.T) {
 }
 
 func TestOnlyWhatTheInstallerSupportsCanBeInstalled(t *testing.T) {
-	for _, k := range []string{PhpMyAdmin, "mariadb", "mysql", "php-7.0", "php-8.5", "node-18", "node-24"} {
+	for _, k := range []string{PhpMyAdmin, "mariadb", "mysql", "php-5.6", "php-7.0", "php-8.5", "node-18", "node-24"} {
 		if err := ValidInstall(k); err != nil {
 			t.Errorf("%s: %v", k, err)
 		}
 	}
-	for _, k := range []string{"redis", "memcached", "nginx", "postfix", "php-5.6", "php-9.0", "node-16", "node-22; id", "", "php-"} {
+	for _, k := range []string{"redis", "memcached", "postgresql", "adminer"} {
+		if err := ValidInstall(k); err != nil {
+			t.Errorf("%s: %v", k, err)
+		}
+	}
+	for _, k := range []string{"mongodb", "postgres", "nginx", "postfix", "php-5.4", "php-9.0", "node-16", "node-22; id", "", "php-"} {
 		if ValidInstall(k) == nil {
 			t.Errorf("%q must be refused", k)
 		}
@@ -116,7 +122,7 @@ func TestEveryPHPAndNodeVersionTheInstallerOffersIsListed(t *testing.T) {
 			php = append(php, it.Key)
 		}
 	}
-	if len(php) != 11 || php[0] != "php-8.5" || php[10] != "php-7.0" {
+	if len(php) != 12 || php[0] != "php-8.5" || php[11] != "php-5.6" {
 		t.Errorf("php order: %v", php)
 	}
 }
@@ -149,8 +155,8 @@ func TestStatusShowsWhatIsInstalledAndWhatCouldBe(t *testing.T) {
 	if it, _ := byKey(items, "node-20"); it.Installed || !it.Installable {
 		t.Errorf("node 20: %+v", it)
 	}
-	if _, ok := byKey(items, "redis"); ok {
-		t.Error("redis is not something mpn manages")
+	if it, ok := byKey(items, "redis"); !ok || it.Installed || !it.Installable || it.Group != GroupCache || len(it.Actions) != 0 {
+		t.Errorf("redis is offered as a program, with no start or stop of its own: %+v", it)
 	}
 }
 
@@ -182,16 +188,16 @@ func TestADatabaseServerIsOfferedOnlyWhenThereIsNone(t *testing.T) {
 	}
 }
 
-func TestOldPHPIsNotOfferedOnMySQL8(t *testing.T) {
+func TestOldPHPOnMySQL8SaysItTurnsOnTheOldLogin(t *testing.T) {
 	items := Status(probe(map[string]string{"mysql.service": "active"}, nil))
-	if it, _ := byKey(items, "php-7.3"); it.Installable || it.Needs != "legacyauth" {
-		t.Errorf("php 7.3 cannot sign in to MySQL 8: %+v", it)
+	if it, _ := byKey(items, "php-7.3"); !it.Installable || it.Note != "legacyauth" {
+		t.Errorf("php 7.3 is offered, with the note that MySQL gets the old password plugin: %+v", it)
 	}
-	if it, _ := byKey(items, "php-7.4"); !it.Installable {
-		t.Errorf("php 7.4 can: %+v", it)
+	if it, _ := byKey(items, "php-7.4"); !it.Installable || it.Note != "" {
+		t.Errorf("php 7.4 signs in as it is: %+v", it)
 	}
 	maria := Status(probe(map[string]string{"mariadb.service": "active"}, nil))
-	if it, _ := byKey(maria, "php-7.3"); !it.Installable {
+	if it, _ := byKey(maria, "php-7.3"); !it.Installable || it.Note != "" {
 		t.Errorf("MariaDB has no such limit: %+v", it)
 	}
 }
@@ -219,5 +225,115 @@ func TestTwoNamesOfOneDatabaseAreFoundInOrder(t *testing.T) {
 	p := probe(map[string]string{"mysql.service": "active"}, nil)
 	if it, _ := byKey(Status(p), "database"); it.Unit != "mysql.service" {
 		t.Errorf("%+v", it)
+	}
+}
+
+func TestPostgresIsOfferedBesideMariaDBWithAVersionToChoose(t *testing.T) {
+	p := probe(map[string]string{"mariadb.service": "active"}, map[string]string{"/etc/nginx/conf.d/01-mpn-panel.conf": ""})
+	p.Series = func(e string) []string {
+		if e == Postgres {
+			return []string{"17", "18"}
+		}
+		return nil
+	}
+	items := Status(p)
+	it, ok := byKey(items, Postgres)
+	if !ok || !it.Installable || it.Installed || it.DefaultSeries != "18" || len(it.Series) != 2 {
+		t.Fatalf("postgresql: %+v", it)
+	}
+	if a, _ := byKey(items, Adminer); a.Installable || a.Needs != "postgres" {
+		t.Errorf("Adminer waits for PostgreSQL: %+v", a)
+	}
+	on := Status(probe(map[string]string{"postgresql@17-main.service": "active"}, map[string]string{"/etc/nginx/conf.d/01-mpn-panel.conf": ""}))
+	if it, _ := byKey(on, Postgres); !it.Installed || it.Label != "PostgreSQL 17" || it.Installable {
+		t.Errorf("installed postgresql: %+v", it)
+	}
+	if a, _ := byKey(on, Adminer); !a.Installable {
+		t.Errorf("Adminer can be installed once PostgreSQL is there: %+v", a)
+	}
+	for _, v := range []string{"17", "18"} {
+		if ValidPGSeries(v) != nil {
+			t.Errorf("%s must be accepted", v)
+		}
+	}
+	for _, v := range []string{"16", "18.1", "", "18; id"} {
+		if ValidPGSeries(v) == nil {
+			t.Errorf("%q must be refused", v)
+		}
+	}
+}
+
+func TestACacheInUseByAWebsiteCannotBeRemoved(t *testing.T) {
+	p := probe(nil, map[string]string{"/usr/bin/redis-server": ""})
+	p.Caches = map[string][]string{Redis: {"blog"}}
+	it, _ := byKey(Status(p), Redis)
+	if !it.Installed || !it.Removable || len(it.UsedBy) != 1 || it.UsedBy[0] != "blog" {
+		t.Errorf("%+v", it)
+	}
+}
+
+func TestAdminerGoesWithPostgreSQL(t *testing.T) {
+	files := map[string]string{"/etc/nginx/conf.d/01-mpn-panel.conf": "", "/usr/share/mpn/adminer/.mpn-version": "6.3.2"}
+	p := probe(map[string]string{"postgresql@18-main.service": "active", "php8.3-fpm.service": "active"}, files)
+	items := Status(p)
+	if a, _ := byKey(items, Adminer); !a.Installed || a.Removable {
+		t.Errorf("Adminer has no button of its own: %+v", a)
+	}
+	if ValidRemove(Adminer) == nil {
+		t.Error("Adminer must not be removed alone")
+	}
+	if pg, _ := byKey(items, Postgres); !pg.Removable || len(pg.UsedBy) != 0 {
+		t.Errorf("PostgreSQL without databases can be removed: %+v", pg)
+	}
+	if php, _ := byKey(items, PHPKey("8.3")); len(php.UsedBy) != 1 || php.UsedBy[0] != "Adminer" {
+		t.Errorf("PHP 8.3 runs Adminer: %+v", php)
+	}
+	p.PGSites = []string{"blog"}
+	if pg, _ := byKey(Status(p), Postgres); len(pg.UsedBy) != 1 {
+		t.Errorf("a website with a PostgreSQL database keeps the server: %+v", pg)
+	}
+}
+
+func TestPhpMyAdminHasNoRemoveButton(t *testing.T) {
+	if ValidRemove(PhpMyAdmin) == nil {
+		t.Error("phpMyAdmin goes with the database server and is not removed alone")
+	}
+	files := map[string]string{"/etc/nginx/conf.d/01-mpn-panel.conf": "", installer.PMAVersionFile: "5.2.3"}
+	items := Status(probe(map[string]string{"mariadb.service": "active"}, files))
+	if it, _ := byKey(items, PhpMyAdmin); !it.Installed || it.Removable {
+		t.Errorf("phpMyAdmin must show no remove button: %+v", it)
+	}
+}
+
+func TestApacheServiceStatusRequiresTheSiteBackendAndFrontSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name, engine, socket, want string
+	}{
+		{"running", "active", "active", "active"},
+		{"socket stopped", "active", "inactive", "inactive"},
+		{"backend failed", "failed", "active", "failed"},
+		{"socket failed", "active", "failed", "failed"},
+		{"missing socket", "active", "", "unavailable"},
+		{"starting", "activating", "active", "activating"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			units := map[string]string{"mpn-apache-demo.service": tc.engine}
+			if tc.socket != "" {
+				units["mpn-apache-front-demo.socket"] = tc.socket
+			}
+			p := probe(units, nil)
+			p.Sites = []site.Site{
+				{Name: "demo", Kind: site.PHP, PHPBackend: "apache"},
+				{Name: "legacy", Kind: site.PHP},
+			}
+			items := Status(p)
+			got, found := byKey(items, "mpn-apache-demo.service")
+			if !found || got.Group != GroupApache || got.State != tc.want || got.Active != (tc.want == "active") || got.Link != "/sites/demo" || len(got.Actions) != 0 {
+				t.Errorf("Apache service row: %+v", got)
+			}
+			if _, found := byKey(items, "mpn-apache-legacy.service"); found {
+				t.Error("a nginx website appeared in Apache services")
+			}
+		})
 	}
 }

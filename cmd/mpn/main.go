@@ -12,13 +12,22 @@ import (
 var version = "1.2.0"
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: mpn <version|update|tune|plan|site|db|backup|cron|firewall|port|security|panel|cloud|app|wp|mail|services|audit|notify|root|web> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: mpn <version|update|uninstall|tune|plan|site|db|backup|cron|bg|firewall|localdns|port|security|panel|cloud|app|wp|mail|services|audit|notify|root|web|rescue> [flags]")
+	fmt.Fprintln(os.Stderr, "Run \"sudo mpn\" at a terminal for the rescue menu (reset the admin password, turn off 2FA, unban an address...).")
 	os.Exit(2)
 }
 
 func main() {
 	if len(os.Args) < 2 {
+		if isTerminal() {
+			runRescue() // a person at a terminal: the rescue menu
+			return
+		}
 		usage()
+	}
+	if os.Args[1] == "rescue" {
+		runRescue()
+		return
 	}
 	switch os.Args[1] {
 	case "version":
@@ -35,12 +44,18 @@ func main() {
 		runBackup(os.Args[2:])
 	case "cron":
 		runCron(os.Args[2:])
+	case "bg":
+		runBg(os.Args[2:])
+	case "localdns":
+		runLocalDNS(os.Args[2:])
 	case "firewall":
 		runFirewall(os.Args[2:])
 	case "port":
 		runPort(os.Args[2:])
 	case "security":
 		runSecurity(os.Args[2:])
+	case "scan":
+		runScan(os.Args[2:])
 	case "panel":
 		runPanel(os.Args[2:])
 	case "cloud":
@@ -61,6 +76,8 @@ func main() {
 		runRoot(os.Args[2:])
 	case "web":
 		runWeb(os.Args[2:])
+	case "uninstall":
+		runUninstall(os.Args[2:])
 	case "update":
 		runUpdate(os.Args[2:])
 	default:

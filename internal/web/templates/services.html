@@ -10,13 +10,17 @@
 <section class="mb-8" aria-labelledby="g-{{$g.Key}}">
   <h2 id="g-{{$g.Key}}" class="h-section">{{T (printf "svc.group.%s" $g.Key)}}</h2>
   <p class="hint mb-3">{{T (printf "svc.group.%s.d" $g.Key)}}</p>
-  <div class="table-wrap">
-    <table class="tbl">
+  {{if $g.LegacyAuth}}<div role="note" class="alert-warn mb-3"><span>{{T "svc.note.legacyauth"}}</span></div>{{end}}
+  {{if $g.Items}}<div class="table-wrap">
+    <table class="tbl{{if eq $g.Key "database"}} service-database{{end}}">
       <thead><tr><th>{{T "svc.col.name"}}</th><th class="hidden sm:table-cell sm:w-40">{{T "svc.col.state"}}</th><th class="text-right sm:w-56">{{T "svc.col.actions"}}</th></tr></thead>
       <tbody>
       {{range $g.Items}}<tr>
         <td>
-          <div class="font-medium">{{.Label}}</div>
+          <div class="service-brand-label font-medium">
+            {{with serviceBrand .}}<img src="{{asset .}}" alt="" width="20" height="20">{{end}}
+            <span>{{.Label}}</span>
+          </div>
           {{if .Unit}}<div class="mt-0.5 font-mono text-xs text-muted-foreground">{{.Unit}}</div>{{end}}
           {{if .Version}}<div class="mt-0.5 font-mono text-xs text-muted-foreground">{{.Version}}</div>{{end}}
           {{/* On a phone the status column is hidden and its badge shows here, so the action buttons fit the screen. */}}
@@ -25,8 +29,12 @@
         <td class="hidden sm:table-cell">{{template "svcstate" .}}</td>
         <td>
           <div class="flex flex-wrap items-center justify-end gap-2">
-            {{if .Installed}}
-              {{if eq .Key "phpmyadmin"}}<span class="text-xs text-muted-foreground">{{T "svc.pma.where"}}</span>{{end}}
+            {{if eq .Group "apache"}}
+              <a class="btn-sm" href="{{.Link}}">{{T "sites.manage"}}</a>
+            {{else if .Installed}}
+              {{if or (eq .Key "phpmyadmin") (eq .Key "adminer")}}<span class="text-xs text-muted-foreground">{{T "svc.pma.where"}}</span>{{end}}
+              {{if eq .Group "cache"}}<span class="text-xs text-muted-foreground">{{T "svc.cache.where"}}</span>{{end}}
+              {{if and (eq .Group "database") .Unit}}<a class="btn-sm" href="/services/database/settings">{{T "dbset.btn"}}</a>{{end}}
               {{$key := .Key}}{{$active := .Active}}{{$label := .Label}}
               {{/* Each action has its own slot: start or stop, then restart, then reload. A missing action leaves its slot
                    empty, so the same button sits in the same place on every row and in every table. */}}
@@ -42,7 +50,7 @@
               </div>{{end}}
               {{if .Removable}}{{if .UsedBy}}<span class="text-xs text-muted-foreground" title="{{T "svc.remove.used" (join .UsedBy ", ")}}">{{T "svc.inuse"}}</span>{{else}}<a class="btn-sm text-rose-700 dark:text-rose-400" href="/services/{{.Key}}/remove" aria-label="{{T "svc.btn.remove"}} {{.Label}}">{{T "svc.btn.remove"}}</a>{{end}}{{end}}
             {{else if .Installable}}
-              <form method="post" action="/services/{{.Key}}/install" class="inline-flex items-center gap-2"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <form method="post" action="/services/{{.Key}}/install" class="inline-flex items-center gap-2{{if .Series}} service-version-form{{end}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
                 {{if .Series}}{{$def := .DefaultSeries}}<label class="sr-only" for="series-{{.Key}}">{{T "svc.series.label"}} {{.Label}}</label>
                 <select id="series-{{.Key}}" name="series" class="field w-auto py-1.5 pr-8 text-sm">
                   {{range .Series}}<option value="{{.}}"{{if eq . $def}} selected{{end}}>{{.}}{{if eq . $def}} {{T "svc.series.default"}}{{end}}</option>{{end}}
@@ -59,7 +67,7 @@
       </tr>{{end}}
       </tbody>
     </table>
-  </div>
+  </div>{{else}}<p class="card p-4 text-sm text-muted-foreground">{{T "svc.apache.empty"}}</p>{{end}}
 </section>
 {{end}}
 <p class="hint">{{T "svc.hint"}}</p>
@@ -67,18 +75,20 @@
 
 {{/* Status badge of one service row. */}}
 {{define "svcstate"}}
-{{if not .Installed}}<span class="badge-gray">{{T "svc.state.none"}}</span>
+{{if eq .State "unavailable"}}<span class="badge-gray">{{T "svc.state.unavailable"}}</span>
+{{else if eq .State "activating"}}<span class="badge-gray">{{T "svc.state.activating"}}</span>
+{{else if eq .State "failed"}}<span class="badge-rose">{{T "svc.state.failed"}}</span>
+{{else if not .Installed}}<span class="badge-gray">{{T "svc.state.none"}}</span>
 {{else if not .Unit}}<span class="badge-teal">{{T "svc.state.installed"}}</span>
 {{else if .Active}}<span class="badge-teal">{{T "svc.state.active"}}</span>
-{{else if eq .State "failed"}}<span class="badge-rose">{{T "svc.state.failed"}}</span>
 {{else}}<span class="badge-gray">{{T "svc.state.stopped"}}</span>{{end}}
 {{end}}
 
 {{/* Icons of the action buttons, one per action. */}}
 {{define "svcico"}}
-{{if eq . "start"}}<svg viewBox="0 0 24 24" class="size-4" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M7 5.2v13.6a.6.6 0 0 0 .9.5l11-6.8a.6.6 0 0 0 0-1L7.9 4.7a.6.6 0 0 0-.9.5Z"/></svg>
-{{else if eq . "stop"}}<svg viewBox="0 0 24 24" class="size-4" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.2"/></svg>
-{{else if eq . "restart"}}<svg viewBox="0 0 24 24" class="size-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5"/></svg>
-{{else if eq . "reload"}}<svg viewBox="0 0 24 24" class="size-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.6L4 15.5M4 20v-4.5h4.5"/></svg>
+{{if eq . "start"}}<svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" /></svg>
+{{else if eq . "stop"}}<svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" /></svg>
+{{else if eq . "restart"}}<svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg>
+{{else if eq . "reload"}}<svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></svg>
 {{end}}
 {{end}}

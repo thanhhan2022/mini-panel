@@ -27,7 +27,7 @@ const (
 )
 
 // moduleRelease is the release that holds the PageSpeed module of a system: nginx-1.30.7-r2, for Debian, Ubuntu and the RHEL family
-// (r1 has the same files without Ubuntu 26.04). The ModSecurity module of EL is in el-r2 (see elWAFActions).
+// (r1 has the same files without Ubuntu 26.04). The ModSecurity module of EL is in el-r3 (see elWAFActions).
 func moduleRelease(t osinfo.Target) string {
 	return modulesBase
 }
@@ -69,7 +69,7 @@ var moduleSums = map[string]map[string]string{
 		"trixie-arm64":   "8136051db3558796bfd69cb87fd2d250a8be64ab5e5651a8fcbba8d387dfa15d",
 		"resolute":       "b21ed356c1c4faabcad3d866731c795fd1ffe043fb6e867e29d7a73954f56858",
 		"resolute-arm64": "fa9ae5a80498bed519110919c49b813205046b10edb7e5879f36245d97ec8f4a",
-		// The ModSecurity module of EL comes from el-r2 with the rules (see elWAFActions and elSums).
+		// The ModSecurity module of EL comes from el-r3 with the rules (see elWAFActions and elSums).
 	},
 }
 
@@ -137,9 +137,10 @@ mv ` + nginxKeyring + `.tmp ` + nginxKeyring
 // nginxOrgSources are the apt files that make apt take nginx 1.30.7 from nginx.org and no other version. The pin has a priority above
 // 1000, so apt installs that version even over a newer one, and the hold keeps it from moving at all.
 func nginxOrgSources(t osinfo.Target) (list, prefs string) {
-	list = "# Written by mpn.\ndeb [signed-by=" + nginxKeyring + "] https://nginx.org/packages/" + t.ID + " " + t.Codename + " nginx\n"
+	c := nginxOrgCodename(t)
+	list = "# Written by mpn.\ndeb [signed-by=" + nginxKeyring + "] https://nginx.org/packages/" + t.ID + " " + c + " nginx\n"
 	prefs = "# Written by mpn.\nPackage: *\nPin: origin nginx.org\nPin-Priority: 900\n\n" +
-		"Package: nginx\nPin: version " + NginxVersion + "-1~" + t.Codename + "\nPin-Priority: 1001\n"
+		"Package: nginx\nPin: version " + NginxVersion + "-1~" + c + "\nPin-Priority: 1001\n"
 	return list, prefs
 }
 
@@ -155,7 +156,7 @@ func nginxInstallActions(t osinfo.Target) []Action {
 		WriteFile("/etc/apt/sources.list.d/nginx.list", list, 0o644),
 		WriteFile("/etc/apt/preferences.d/99-mpn-nginx", prefs, 0o644),
 		aptUpdate(),
-		aptInstall("nginx=" + NginxVersion + "-1~" + t.Codename),
+		aptInstall("nginx=" + NginxVersion + "-1~" + nginxOrgCodename(t)),
 		Run("apt-mark", "hold", "nginx"),
 		// The modules of the panel load only into this exact build, so any other nginx stops the install here, not later when a module
 		// fails to load.
