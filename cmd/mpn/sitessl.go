@@ -15,6 +15,7 @@ import (
 	"mpn/internal/acme"
 	"mpn/internal/certs"
 	"mpn/internal/cfdns"
+	"mpn/internal/distro"
 	"mpn/internal/dnscheck"
 	"mpn/internal/installer"
 	"mpn/internal/provision"
@@ -50,6 +51,16 @@ func siteSSL(args []string) {
 		return
 	}
 	requireLinuxRoot()
+	alpine := distro.HostFamily() == distro.Alpine
+	if alpine {
+		if !provision.AlpinePublicEnabled() {
+			fail(fmt.Errorf("publish Alpine websites first: mpn site publish -apply"))
+		}
+		fail(provision.AlpineValidate(s))
+		if !fileExists(provision.AlpineVhostPath(s)) {
+			fail(fmt.Errorf("apply the website before requesting a certificate"))
+		}
+	}
 	// With -cf the names are proved through the DNS of Cloudflare (a TXT record), so a name behind its proxy, or one that does not lead
 	// here yet, can have a certificate. The token comes on standard input and is kept for the renewals, readable by root only.
 	tok := ""
@@ -77,7 +88,18 @@ func siteSSL(args []string) {
 	fail(err)
 	s.SSLMode = site.SSLLetsEncrypt
 	s.TLS = !*staging
-	plan, err := provision.TLSPlan(s, chain, key, !*staging)
+	var plan installer.Plan
+	if alpine {
+		if *staging {
+			// Never overwrite a serving certificate or renewal credentials with a staging certificate.
+			dir := provision.CertDir(s.Name) + "/staging"
+			runApply(installer.Plan{{Name: "Alpine staging certificate", Actions: []installer.Action{installer.Run("install", "-d", "-m", "0700", "-o", "root", "-g", "root", dir), installer.WriteFile(dir+"/fullchain.pem", string(chain), 0644), installer.WriteFile(dir+"/privkey.pem", string(key), 0600)}}})
+			return
+		}
+		plan, err = provision.AlpineTLSPlan(s, chain, key)
+	} else {
+		plan, err = provision.TLSPlan(s, chain, key, !*staging)
+	}
 	fail(err)
 	// The token stays for the renewals when it was used, and goes when the names are proved over HTTP again.
 	if *viaCF {
@@ -88,7 +110,9 @@ func siteSSL(args []string) {
 	runApply(plan)
 	if !*staging {
 		fail(st.SetSSL(s.Name, site.SSLLetsEncrypt))
-		fail(syncFront(st))
+		if !alpine {
+			fail(syncFront(st))
+		}
 		fmt.Printf("site %q now serves SSL (Let's Encrypt%s)\n", s.Name, map[bool]string{true: ", proved through Cloudflare DNS", false: ""}[*viaCF])
 	}
 }
@@ -161,14 +185,21 @@ func siteSSLCustom(args []string) {
 	}
 	requireLinuxRoot()
 	s.SSLMode, s.TLS = site.SSLCustom, true
-	plan, err := provision.TLSPlan(s, res.Fullchain, res.Key, true)
+	var plan installer.Plan
+	if distro.HostFamily() == distro.Alpine {
+		plan, err = provision.AlpineTLSPlan(s, res.Fullchain, res.Key)
+	} else {
+		plan, err = provision.TLSPlan(s, res.Fullchain, res.Key, true)
+	}
 	fail(err)
 	plan = append(plan, installer.Step{Name: "pending request", Actions: []installer.Action{
 		installer.Run("rm", "-f", pendingKey(s.Name), pendingCSR(s.Name)),
 	}})
 	runApply(plan)
 	fail(st.SetSSL(s.Name, site.SSLCustom))
-	fail(syncFront(st))
+	if distro.HostFamily() != distro.Alpine {
+		fail(syncFront(st))
+	}
 	fmt.Printf("site %q now serves SSL (your certificate)\n", s.Name)
 }
 
@@ -218,7 +249,9 @@ func siteSSLOff(args []string) {
 	}
 	requireLinuxRoot()
 	fail(resetSSL(st, s))
-	fail(syncFront(st))
+	if distro.HostFamily() != distro.Alpine {
+		fail(syncFront(st))
+	}
 	fmt.Printf("site %q now serves HTTP only\n", s.Name)
 }
 
@@ -226,7 +259,13 @@ func siteSSLOff(args []string) {
 // files that are gone.
 func resetSSL(st interface{ SetSSL(string, string) error }, s site.Site) error {
 	s.TLS, s.SSLMode = false, site.SSLNone
-	plan, err := provision.VhostPlan(s, "")
+	var plan installer.Plan
+	var err error
+	if distro.HostFamily() == distro.Alpine {
+		plan, err = provision.AlpineVhostPlan(s)
+	} else {
+		plan, err = provision.VhostPlan(s, "")
+	}
 	if err != nil {
 		return err
 	}
@@ -250,17 +289,27 @@ func siteSSLRedirect(args []string) {
 	s, err := st.GetSite(*name)
 	fail(err)
 	refuseCustomVhost(s, "the redirect")
+	if distro.HostFamily() == distro.Alpine && !s.TLS {
+		fail(errors.New("install a custom certificate before changing redirects"))
+	}
 	s.AllowHTTP = !*redirect
 	if !*apply {
 		fmt.Printf("would set: send http:// visitors to SSL = %v\n", *redirect)
 		return
 	}
 	requireLinuxRoot()
-	plan, err := provision.VhostPlan(s, "")
+	var plan installer.Plan
+	if distro.HostFamily() == distro.Alpine {
+		plan, err = provision.AlpineVhostPlan(s)
+	} else {
+		plan, err = provision.VhostPlan(s, "")
+	}
 	fail(err)
 	fail(runPlanQuiet(plan))
 	fail(st.SetDomain(s))
-	fail(syncFront(st))
+	if distro.HostFamily() != distro.Alpine {
+		fail(syncFront(st))
+	}
 	fmt.Printf("site %q: http:// visitors are %s\n", s.Name, map[bool]string{true: "sent to SSL", false: "served as they are"}[*redirect])
 }
 
@@ -283,11 +332,15 @@ func siteSpeed(args []string) {
 		return
 	}
 	requireLinuxRoot()
-	plan, err := provision.VhostPlan(s, "")
-	fail(err)
-	fail(runPlanQuiet(plan))
-	fail(st.SetDomain(s))
-	fail(syncFront(st))
+	if distro.HostFamily() == distro.Alpine {
+		fail(setAlpinePageSpeed(st, s))
+	} else {
+		plan, err := provision.VhostPlan(s, "")
+		fail(err)
+		fail(runPlanQuiet(plan))
+		fail(st.SetDomain(s))
+		fail(syncFront(st))
+	}
 	fmt.Printf("site %q: speed is %s\n", s.Name, map[bool]string{true: "on", false: "off"}[*on])
 }
 
@@ -333,15 +386,16 @@ func siteWebmail(args []string) {
 
 // certInfo is the answer of "site ssl-info": what the SSL tab shows.
 type certInfo struct {
-	Mode       string   `json:"mode"`
-	Issuer     string   `json:"issuer,omitempty"`
-	Names      []string `json:"names,omitempty"`
-	NotBefore  int64    `json:"not_before,omitempty"`
-	NotAfter   int64    `json:"not_after,omitempty"`
-	Covers     bool     `json:"covers"`                // the certificate covers every name of the site
-	PendingCSR string   `json:"pending_csr,omitempty"` // a request made here and not answered yet
-	Trusted    bool     `json:"trusted"`
-	ViaCF      bool     `json:"via_cf,omitempty"` // proved through the DNS of Cloudflare; renewals go the same way
+	Mode         string   `json:"mode"`
+	AlpinePublic bool     `json:"alpine_public,omitempty"`
+	Issuer       string   `json:"issuer,omitempty"`
+	Names        []string `json:"names,omitempty"`
+	NotBefore    int64    `json:"not_before,omitempty"`
+	NotAfter     int64    `json:"not_after,omitempty"`
+	Covers       bool     `json:"covers"`                // the certificate covers every name of the site
+	PendingCSR   string   `json:"pending_csr,omitempty"` // a request made here and not answered yet
+	Trusted      bool     `json:"trusted"`
+	ViaCF        bool     `json:"via_cf,omitempty"` // proved through the DNS of Cloudflare; renewals go the same way
 }
 
 func siteSSLInfo(args []string) {
@@ -353,7 +407,7 @@ func siteSSLInfo(args []string) {
 	defer st.Close()
 	s, err := st.GetSite(*name)
 	fail(err)
-	out := certInfo{Mode: s.SSLMode}
+	out := certInfo{Mode: s.SSLMode, AlpinePublic: distro.HostFamily() == distro.Alpine && provision.AlpinePublicEnabled()}
 	_, out.ViaCF = siteCFToken(s.Name)
 	if b, err := os.ReadFile(pendingCSR(s.Name)); err == nil {
 		out.PendingCSR = string(b)

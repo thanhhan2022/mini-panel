@@ -11,6 +11,7 @@ import (
 	"mpn/internal/aptsrc"
 	"mpn/internal/distro"
 	"mpn/internal/osinfo"
+	"mpn/internal/resourceprofile"
 	"mpn/internal/site"
 	"mpn/internal/tune"
 )
@@ -109,28 +110,52 @@ type Options struct {
 
 // Build returns the plan. It fails on an unknown engine or MySQL series.
 func Build(o Options) (Plan, error) {
-	// cron runs the jobs of the Cron tab; minimal images (Debian 13 on some providers) come without it.
-	base := Step{"base packages", []Action{aptUpdate(), aptInstall("ca-certificates", "curl", "xz-utils", "openssl", "logrotate", "gpgv", distro.CronPackage()), Run("systemctl", "enable", "--now", distro.CronService())}}
+	if o.Profile.Resource.Limited() {
+		o.Engine, o.DBSeries, o.PMA, o.NodeVersions = "", "", false, nil
+		if !o.Profile.Resource.Kind("php") {
+			o.PHPVersions = nil
+		}
+	}
+	// Cron is hidden/blocked on limited profiles. Do not install or enable it
+	// (Debian's recommended cron packages also pull in a mail daemon).
+	pkgs := []string{"ca-certificates", "curl", "xz-utils", "openssl", "logrotate", "gpgv"}
+	limited := o.Profile.Resource.Limited()
+	if limited {
+		pkgs = append([]string{"--no-install-recommends"}, pkgs...)
+	} else {
+		pkgs = append(pkgs, distro.CronPackage())
+	}
+	base := Step{"base packages", []Action{aptUpdate(), aptInstall(pkgs...)}}
+	if !limited {
+		base.Actions = append(base.Actions, Run("systemctl", "enable", "--now", distro.CronService()))
+	}
 	nginxActs := nginxInstallActions(o.Target)
 	if o.Target.EL() {
+		elPkgs := elBasePackages()
+		if limited {
+			elPkgs = slices.DeleteFunc(elPkgs, func(pkg string) bool { return pkg == distro.CronPackage() })
+		}
 		base = Step{"base packages", []Action{
 			Run("sh", "-c", distro.RefreshScript()),
 			elEPEL(),
-			Run(distro.InstallCommand(elBasePackages()...)...),
-			Run("systemctl", "enable", "--now", distro.CronService()),
-			elFirewallAction(),
+			Run(distro.InstallCommand(elPkgs...)...),
 		}}
+		if !limited {
+			base.Actions = append(base.Actions, Run("systemctl", "enable", "--now", distro.CronService()))
+		}
+		base.Actions = append(base.Actions, elFirewallAction())
 		nginxActs = elNginxInstallActions()
 	}
-	plan := Plan{base}
+	var plan Plan
+	if o.Profile.Resource == resourceprofile.Tiny {
+		plan = append(plan, tinyRuntimeSpaceStep())
+	}
+	plan = append(plan, base)
 	// The kernel reports a swap file a little smaller than its size, so small gaps are ignored.
 	if need := o.Profile.SwapMB - o.CurrentSwapMB; need >= 64 {
 		plan = append(plan, Step{"swap", []Action{Run("sh", "-c", swapScript(need))}})
 	}
-	psStep, err := pageSpeedStep(o.Target)
-	if err != nil {
-		return nil, err
-	}
+
 	plan = append(plan,
 		Step{"journald limit", []Action{
 			WriteFile("/etc/systemd/journald.conf.d/mpn.conf", fmt.Sprintf("[Journal]\nSystemMaxUse=%dM\n", o.Profile.JournalMaxMB), 0o644),
@@ -152,8 +177,14 @@ func Build(o Options) (Plan, error) {
 			Run("nginx", "-t"),
 			ReloadNginx(),
 		})},
-		psStep,
 	)
+	if !o.Profile.Resource.Limited() {
+		psStep, err := pageSpeedStep(o.Target)
+		if err != nil {
+			return nil, err
+		}
+		plan = append(plan, psStep)
+	}
 	if o.Target.EL() {
 		plan = append(plan, SELinuxStep(elPanelPorts(o)))
 	}
@@ -214,7 +245,7 @@ func phpStep(o Options) (Step, error) {
 		if !slices.Contains(site.PHPVersions, v) {
 			return Step{}, fmt.Errorf("php version %q is not offered", v)
 		}
-		exts := []string{"fpm", "cli", "mysql", "mbstring", "xml", "curl", "zip", "gd"}
+		exts := []string{"fpm", "cli", "mysql", "sqlite3", "mbstring", "xml", "curl", "zip", "gd"}
 		if v < "8.0" {
 			exts = append(exts, "opcache") // built in from 8.0 on
 		}
@@ -228,6 +259,7 @@ func phpStep(o Options) (Step, error) {
 			WriteFile(distro.PHPConfDir(v)+"99-mpn.ini", o.Profile.OpcacheINIFor(v), 0o644),
 			Run("sh", "-c", stopUnusedFPM(v)),
 		)
+		acts = append(acts, ionCubeStageActions(distro.Debian, v)...)
 	}
 	return Step{"php " + strings.Join(o.PHPVersions, ","), acts}, nil
 }

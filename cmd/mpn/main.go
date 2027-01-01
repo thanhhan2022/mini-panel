@@ -4,7 +4,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
+	"runtime/debug"
 
+	"mpn/internal/resourceprofile"
 	"mpn/internal/tune"
 )
 
@@ -12,12 +15,25 @@ import (
 var version = "1.2.0"
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: mpn <version|update|uninstall|tune|plan|site|db|backup|cron|bg|firewall|localdns|port|security|panel|cloud|app|wp|mail|services|audit|notify|root|web|rescue> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: mpn <version|update|uninstall|tune|plan|alpine-plan|alpine-install|alpine-preview|site|db|sqlite|backup|cron|bg|firewall|localdns|port|security|panel|cloud|app|wp|mail|services|audit|notify|root|web|rescue> [flags]")
 	fmt.Fprintln(os.Stderr, "Run \"sudo mpn\" at a terminal for the rescue menu (reset the admin password, turn off 2FA, unban an address...).")
 	os.Exit(2)
 }
 
 func main() {
+	// The tiny profile includes every helper subprocess as well as the web
+	// server. Limit runtime memory growth without imposing a hard RSS cap.
+	if resourceprofile.Detect() == resourceprofile.Tiny {
+		if debug.SetMemoryLimit(-1) > 16<<20 {
+			debug.SetMemoryLimit(16 << 20)
+		}
+		if prev := debug.SetGCPercent(30); prev >= 0 && prev < 30 {
+			debug.SetGCPercent(prev)
+		}
+		if runtime.GOMAXPROCS(0) > 1 {
+			runtime.GOMAXPROCS(1)
+		}
+	}
 	if len(os.Args) < 2 {
 		if isTerminal() {
 			runRescue() // a person at a terminal: the rescue menu
@@ -36,8 +52,16 @@ func main() {
 		runTune(os.Args[2:])
 	case "plan":
 		runPlan(os.Args[2:])
+	case "alpine-plan":
+		runAlpinePlan(os.Args[2:])
+	case "alpine-install", "alpine-preview":
+		runAlpinePreview(os.Args[2:])
 	case "site":
 		runSite(os.Args[2:])
+	case "sqlite":
+		runSQLite(os.Args[2:])
+	case "sqlite-worker":
+		runSQLiteWorker(os.Args[2:])
 	case "db":
 		runDB(os.Args[2:])
 	case "backup":
@@ -66,6 +90,8 @@ func main() {
 		runWP(os.Args[2:])
 	case "mail":
 		runMail(os.Args[2:])
+	case "webmail-listen":
+		runWebmailListener(os.Args[2:])
 	case "services":
 		runServices(os.Args[2:])
 	case "notify":

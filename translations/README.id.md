@@ -3,7 +3,7 @@
 <h1 align="center">Mini Panel</h1>
 
 <p align="center">
-Panel kontrol hosting yang ringan untuk VPS kecil, ditulis dengan Go. Satu binary, berjalan baik di 1 vCPU / 1 GB RAM.<br>
+Panel kontrol hosting yang ringan untuk VPS kecil, ditulis dengan Go. Satu binary, berjalan baik di 1 vCPU / 256 MiB RAM.<br>
 <a href="https://mpanel.biz">mpanel.biz</a> · <a href="https://mpanel.biz/install/">Pasang</a> · <a href="https://github.com/marixdev/mini-panel/releases">Rilis</a> · <a href="https://demo.mpanel.biz">Demo</a> · <a href="https://t.me/minipanelbiz">Telegram</a>
 </p>
 
@@ -19,13 +19,34 @@ Masuk ke VPS sebagai root lalu jalankan:
 curl -fsSL https://mpanel.biz/install.sh | sh
 ```
 
-Installer memeriksa sistem operasi, mengunduh `mpn` dari rilis GitHub terbaru, dan membandingkan SHA-256-nya dengan `SHA256SUMS`. Setelah itu installer memasang nginx 1.30.7 dengan modul PageSpeed, serta panel di port 2610 dengan sertifikat self-signed. Modul ModSecurity hanya dipasang jika Anda mengaktifkan web application firewall di tab Security. Installer **tidak** memasang PHP, Node.js, atau database. Anda memilihnya nanti di halaman Services panel.
+Installer memverifikasi tanda tangan minisign SHA256SUMS dan checksum program. PHP, Node.js dan database opsional.
+
+Nginx 1.30.9 di semua keluarga. PageSpeed pada Debian/Ubuntu, EL, dan Alpine amd64/arm64 dengan profil memori lengkap (nominal 512 MiB atau lebih); ModSecurity opsional. Pertahankan SELinux enforcing.
 
 Setelah selesai, buka tautan pengaturan yang ditampilkan (`https://<IP>:2610/setup?t=…`) untuk membuat akun administrator. Tautan ini membawa kunci sekali pakai dan tetap berlaku sampai akun dibuat. `mpn web setup-link` menampilkan tautan tersebut lagi.
 
 Opsi: `MPN_VERSION=1.0.2` memasang versi tertentu, `MPN_PANEL_PORT=2610` mengubah port panel.
 
 **Sistem operasi:** Ubuntu 22.04, 24.04, 26.04, Debian 12, 13, dan AlmaLinux, Rocky Linux, CentOS Stream 9, 10, pada x86_64 atau arm64 (aarch64). Pada keluarga RHEL, SELinux tetap aktif dan firewalld dimatikan (panel mengelola firewall dengan nftables).
+
+
+## Dukungan dan batasan 1.5.0
+
+- RAM minimal 256 MiB; 512 MiB disarankan. Pada 256 MiB: situs statis, reverse proxy, PHP dan CLI SQLite; pengelolaan basis data, layanan berat serta aplikasi latar disembunyikan. 128 MiB tidak didukung resmi.
+- Alpine Linux 3.25 (amd64/arm64) memakai OpenRC dan paket musl asli. HTTPS panel tetap di 2610; publikasi web (80/443) aktif secara bawaan, SSH/SFTP terpisah. MySQL tidak tersedia di Alpine; MariaDB, PostgreSQL dan Valkey (protokol Redis) tersedia pada profil lengkap.
+- Perbaikan deteksi RAM systemd: batas memori proses tidak lagi menyembunyikan fitur secara keliru.
+- Nginx 1.30.9 di semua keluarga. PageSpeed pada Debian/Ubuntu, EL, dan Alpine amd64/arm64 dengan profil memori lengkap (nominal 512 MiB atau lebih); ModSecurity opsional. Pertahankan SELinux enforcing.
+- PHP 5.6, 7.0–7.4, 8.0–8.5 dan Node.js 18/20/22/24/26; versi lama hanya untuk kompatibilitas. Ikhtisar situs → ekstensi PHP: sakelar per situs; ionCube disiapkan bila kompatibel dan nonaktif hingga diaktifkan. Modul bawaan atau tidak tersedia tidak dapat diubah.
+- SQLite opsional tanpa daemon. Pasang di Services; pada profil lengkap, Situs → Database membuat, menghapus dan mengelola berkas privat di luar web root. Edit baris/tabel dan impor/ekspor JSON, CSV, SQL INSERT literal (100 baris / 64 KiB per impor, ekspor per halaman). Tanpa SQL bebas atau dump penuh; gunakan cadangan bertanda tangan untuk pemulihan penuh.
+- Pengaturan akun: TOTP hanya login atau tindakan sensitif yang dipilih, dapat diubah. Peran delegasi tidak berlaku kembali saat situs dibuat ulang. Konfigurasi nginx mentah hanya untuk admin global; tiket browser basis data terbatas dan kedaluwarsa.
+- Cadangan mencakup snapshot SQLite konsisten dengan WAL; pemulihan tidak menimpa ID yang ada. Di Alpine, DNS Agent memakai OpenRC terpisah; DNS otoritatif perlu TCP dan UDP 53.
+
+- Alpine 3.25: jalankan `apk add curl` jika belum ada curl. Situs tersedia secara publik melalui IPv4 dan IPv6 (80/443) secara bawaan; izinkan port tersebut di firewall penyedia. Port panel tetap 2610. Cadangkan sebelum memperbarui; rollback biner bukan pemulihan semua data. Alpine mendukung penghapusan Mini Panel melalui halaman pembaruan atau `mpn uninstall` dengan opsi mencadangkan situs terlebih dahulu. Ekspor email dan DNS secara terpisah sebelum menghapus.
+- Layanan latar belakang systemd, vHost mentah, dan petunjuk log systemd berlaku untuk Debian/Ubuntu dan EL, bukan Alpine. Gunakan log situs yang tersedia di Alpine. Hanya administrator global yang boleh mengedit vHost mentah.
+- Profil penuh Alpine (nominal 512 MiB atau lebih) mendukung pengelola WordPress dan aplikasi PHP sekali klik dengan Nginx atau Apache hybrid, PHP native atau hasil kompilasi sesuai versi minimum (WordPress ≥7.4; Laravel/Yii ≥8.2; CodeIgniter/CakePHP ≥8.2; phpBB ≥7.2). PHP 8.1/8.2 memakai modul intl terverifikasi bila diperlukan. Disarankan 1 GiB untuk Composer. PHP lama hanya untuk kompatibilitas; pemeriksaan keamanan dependensi tidak dilewati. SSH/SFTP diaktifkan per situs.
+
+[ionCube](https://github.com/marixdev/mini-panel/blob/main/docs/ioncube-compatibility.md)
+
 
 ## Fitur
 
@@ -49,7 +70,7 @@ Opsi: `MPN_VERSION=1.0.2` memasang versi tertentu, `MPN_PANEL_PORT=2610` menguba
 - `mpn root` adalah helper yang berjalan sebagai root. Program ini mendengarkan di Unix socket dan hanya menerima daftar operasi yang tetap. Setiap nilai diperiksa ulang sebelum dijadikan argumen baris perintah, dan tidak ada shell yang terlibat.
 - Kata sandi, kunci privat, dan sertifikat dikirim lewat standard input, tidak pernah lewat argumen, log, atau database.
 - Setiap perubahan pada mesin berupa rencana langkah. Secara default rencana hanya ditampilkan, dan baru dijalankan dengan `-apply`. Jika `nginx -t` atau salah satu langkah gagal, file lama dikembalikan.
-- nginx dikunci di 1.30.7 pada setiap sistem operasi (diunduh dari nginx.org, ditahan dengan `apt-mark hold` atau `dnf versionlock`), sehingga `apt upgrade` atau `dnf upgrade` tidak merusak modul yang dibangun untuk versi itu ([mpn-packages](https://github.com/marixdev/mpn-packages)). Setiap unduhan dibandingkan dengan SHA-256 yang tertulis di sumber, dan rilis Node.js juga harus memiliki tanda tangan valid dari perilis Node.js.
+- nginx dikunci di 1.30.9 pada setiap sistem operasi (diunduh dari nginx.org, ditahan dengan `apt-mark hold` atau `dnf versionlock`), sehingga `apt upgrade` atau `dnf upgrade` tidak merusak modul yang dibangun untuk versi itu ([mpn-packages](https://github.com/marixdev/mpn-packages)). Setiap unduhan dibandingkan dengan SHA-256 yang tertulis di sumber, dan rilis Node.js juga harus memiliki tanda tangan valid dari perilis Node.js.
 - Data panel berada di SQLite, `/var/lib/mpn/mpn.db`, mode 0600.
 
 ## Repositori pendamping
@@ -59,7 +80,7 @@ Panel mengunduh komponen-komponen ini dari rilisnya dan memeriksa SHA-256 yang d
 | Repositori | Dipakai panel untuk | Ditetapkan di |
 |---|---|---|
 | [marixdev/mpn-mail](https://github.com/marixdev/mpn-mail) | Web mail di `/webmail/` (lilmail yang sudah disesuaikan) | `internal/mail/webmail.go` |
-| [marixdev/mpn-packages](https://github.com/marixdev/mpn-packages) | Modul PageSpeed dan ModSecurity yang dibangun untuk nginx 1.30.7; PHP 5.6 dan 7.0 sampai 7.3 serta OWASP CRS untuk AlmaLinux, Rocky Linux, CentOS Stream | `internal/installer/nginx.go`, `internal/installer/el.go` |
+| [marixdev/mpn-packages](https://github.com/marixdev/mpn-packages) | Modul PageSpeed dan ModSecurity yang dibangun untuk nginx 1.30.9; PHP 5.6 dan 7.0 sampai 7.3 serta OWASP CRS untuk AlmaLinux, Rocky Linux, CentOS Stream | `internal/installer/nginx.go`, `internal/installer/el.go` |
 
 ## Baris perintah
 

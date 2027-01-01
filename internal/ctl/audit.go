@@ -49,6 +49,9 @@ func (r Request) AuditDetail() string {
 	add("domain", r.Domain)
 	add("www", r.WWW)
 	add("backup", r.Backup)
+	if r.Op == "db.sqlite.restore" {
+		add("sqlite_as", r.SQLiteAs)
+	}
 	if len(r.Databases) > 0 {
 		add("databases", strings.Join(r.Databases, ","))
 	}
@@ -138,7 +141,7 @@ func (r Request) AuditDetail() string {
 // switched off, a password changed, a backup put back over the live site, the program replaced.
 func (r Request) Dangerous() bool {
 	switch r.Op {
-	case "site.remove", "db.remove", "db.passwd", "backup.restore", "firewall.disable", "firewall.del", "mail.disable",
+	case "site.remove", "db.remove", "db.sqlite.remove", "db.passwd", "backup.restore", "firewall.disable", "firewall.del", "mail.disable",
 		"mail.domaindel", "mail.boxdel", "mail.boxpasswd", "site.ssloff", "panel.ssloff", "panel.update", "cloud.disconnect",
 		"site.vhostset", "site.panelkey", "services.remove", "notify.off", "notify.noderemove", "notify.hub", "notify.agent":
 		return true

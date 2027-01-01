@@ -1,0 +1,56 @@
+name: Upgrade v1.4.x and backup restore compatibility
+on:
+  push:
+    branches: [main, test/alpine-compatibility]
+    paths:
+      - 'docs/experimental/rc-gate-request.txt'
+      - '.github/workflows/upgrade-140.yml'
+      - 'scripts/ci/upgrade-140.sh'
+      - 'internal/resourceprofile/**'
+      - 'cmd/mpn/panelmigrate.go'
+      - 'internal/store/**'
+      - 'internal/site/**'
+      - 'internal/backup/**'
+      - 'internal/sqlitefiles/**'
+      - 'internal/installer/migrate.go'
+      - 'cmd/mpn/backup*.go'
+      - 'cmd/mpn/sqlite*.go'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [v1.4.0, v1.4.1]
+    name: Upgrade from ${{ matrix.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.release }}
+          path: old-release
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build released and candidate binaries
+        env:
+          CGO_ENABLED: 0
+        run: |
+          mkdir -p "$RUNNER_TEMP/upgrade"
+          (cd old-release && go build -trimpath -o "$RUNNER_TEMP/upgrade/mpn-old" ./cmd/mpn)
+          go build -trimpath -o "$RUNNER_TEMP/upgrade/mpn-new" ./cmd/mpn
+      - name: Preserve populated release data during upgrade and restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ci/upgrade-140.sh "$RUNNER_TEMP/upgrade" "${{ matrix.release }}" 2>&1 | tee "$RUNNER_TEMP/upgrade/report.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade-${{ matrix.release }}-report
+          path: ${{ runner.temp }}/upgrade/report.log
+          retention-days: 7

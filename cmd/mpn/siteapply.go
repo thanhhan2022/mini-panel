@@ -3,8 +3,12 @@ package main
 import (
 	"flag"
 	"fmt"
+	"mpn/internal/resourceprofile"
 	"strings"
 
+	"mpn/internal/dbadmin"
+	"mpn/internal/distro"
+	"mpn/internal/installer"
 	"mpn/internal/provision"
 	"mpn/internal/tune"
 )
@@ -29,6 +33,35 @@ func siteRemove(args []string) {
 	}
 	if len(dbNames) > 0 && !*purge {
 		fail(fmt.Errorf("site %q still has databases (%s): remove them with 'mpn db remove', or use -purge to drop them together with the site's files", s.Name, strings.Join(dbNames, ", ")))
+	}
+	if distro.HostFamily() == distro.Alpine {
+		plan, err := provision.AlpineRemovePlan(s, *purge)
+		fail(err)
+		caches, err := st.ListSiteCaches(s.Name)
+		fail(err)
+		for _, c := range caches {
+			p, e := installer.AlpineCacheOffPlan(c.Kind, s.Name)
+			fail(e)
+			plan = append(p, plan...)
+		}
+		if !*apply {
+			fmt.Print(plan)
+			fmt.Printf("# databases to delete: %v\n", dbNames)
+			return
+		}
+		for _, d := range dbs {
+			if d.Engine != dbadmin.EnginePostgres {
+				fail(alpineLocalDB(dbAdmin(), d.Name))
+			}
+		}
+		runApply(plan)
+		for _, d := range dbs {
+			fail(adminFor(d.Engine).Drop(d.Name))
+			fail(st.DeleteDatabase(d.Name))
+		}
+		fail(st.DeleteSite(s.Name))
+		fmt.Printf("site %q removed\n", s.Name)
+		return
 	}
 	plan, err := provision.RemovePlan(s, *purge)
 	fail(err)
@@ -70,7 +103,17 @@ func siteApply(args []string) {
 	defer st.Close()
 	s, err := st.GetSite(*name)
 	fail(err)
-	plan, err := provision.Plan(s, provision.Options{
+	if *apply {
+		mode := resourceprofile.Detect()
+		if !mode.Kind(string(s.Kind)) || (mode.Limited() && s.Apache()) {
+			fail(fmt.Errorf("website runtime unavailable on this memory profile"))
+		}
+	}
+	build := provision.Plan
+	if distro.HostFamily() == distro.Alpine {
+		build = provision.AlpinePlan
+	}
+	plan, err := build(s, provision.Options{
 		Profile: tune.New(tune.Input{RAMMB: *r.ram, CPUs: 1}),
 		TLS:     *r.tls, CertDir: *r.certDir, NodeMemMB: *r.nodeMem,
 	})

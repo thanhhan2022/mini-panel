@@ -1,0 +1,53 @@
+name: Alpine panel OpenRC (experimental)
+on:
+  push:
+    branches: [test/alpine-compatibility, test/alpine-app-runtimes]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  panel:
+    name: Panel OpenRC / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            machine: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            machine: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build native static panel and tests
+        env:
+          CGO_ENABLED: 0
+        run: |
+          set -eu
+          test "$(uname -m)" = "${{ matrix.machine }}"
+          out="$RUNNER_TEMP/panel-lab"
+          mkdir -p "$out"
+          go test ./internal/ctl ./internal/installer ./internal/provision ./internal/apps ./internal/access -run 'TestAlpineBasePlan|TestAlpinePanelPlan|TestAlpineSitePlan|TestAlpineProxyLifecycle|TestAlpineAppRuntimePlans|TestAlpineTLSPlan|TestAlpineWordPressPlan|TestServer|TestEnable|TestDisable'
+          go build -trimpath -o "$out/mpn" ./cmd/mpn
+          go build -trimpath -o "$out/go-fixture" ./scripts/ci/alpine-app-fixture
+          go test -c -o "$out/installer.test" ./internal/installer
+          go test -c -o "$out/web.test" ./internal/web
+      - name: Test OpenRC lifecycle and access boundaries in Alpine
+        shell: bash
+        env:
+          MPN_TEST_MACHINE: ${{ matrix.machine }}
+        run: bash scripts/ci/alpine-panel.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: alpine-panel-${{ matrix.arch }}
+          path: ${{ runner.temp }}/panel-lab/report.log
+          if-no-files-found: warn

@@ -29,8 +29,11 @@ func TestLargeHostIsCapped(t *testing.T) {
 }
 
 func TestBelowMinimumIsRaised(t *testing.T) {
-	if got, want := New(Input{RAMMB: 100, CPUs: 0}), New(Input{RAMMB: 512, CPUs: 1}); got != want {
-		t.Errorf("got %+v want %+v", got, want)
+	for _, ram := range []int{100, 128, 256} {
+		p := New(Input{RAMMB: ram, CPUs: 4})
+		if p.NginxWorkers != 1 || p.PHPMaxChildren != 1 || p.PHPMemoryLimitMB != 64 || p.OpcacheMB != 16 {
+			t.Errorf("RAM %d: %+v", ram, p)
+		}
 	}
 }
 
@@ -55,5 +58,54 @@ func TestPHPPool(t *testing.T) {
 		if !strings.Contains(out, s) {
 			t.Errorf("pool missing %q:\n%s", s, out)
 		}
+	}
+}
+
+func TestAlpineLowMemoryProfile(t *testing.T) {
+	base := New(Input{RAMMB: 512, CPUs: 1})
+	p := base.AlpineLowMemory()
+	if p.BufferPoolMB != 32 || p.MaxConnections != 20 || p.TmpTableMB != 8 ||
+		p.PHPMaxChildren != 2 || p.OpcacheMB != 32 || p.PerfSchema {
+		t.Fatalf("unexpected Alpine small profile: %+v", p)
+	}
+	if p.PHPMemoryLimitMB != base.PHPMemoryLimitMB || base.BufferPoolMB == p.BufferPoolMB {
+		t.Fatal("must preserve app memory limit and leave base profile unchanged")
+	}
+	large := New(Input{RAMMB: 2048, CPUs: 2})
+	if large.AlpineLowMemory() != large {
+		t.Fatal("unexpected tuning of larger Alpine hosts")
+	}
+}
+
+func TestEconomy512(t *testing.T) {
+	for _, ram := range []int{448, 480, 512, 767} {
+		p := New(Input{RAMMB: ram, CPUs: 4})
+		if !p.Economy || p.Resource.Limited() || p.NginxWorkers != 1 || p.WorkerConnections != 1024 || p.PHPMaxChildren != 2 || p.PHPMemoryLimitMB != 128 || p.OpcacheMB != 32 || p.BufferPoolMB != 48 || p.MaxConnections != 20 || p.TmpTableMB != 8 || p.JournalMaxMB != 32 {
+			t.Fatalf("RAM %d: %+v", ram, p)
+		}
+		for _, engine := range []string{"mariadb", "mysql"} {
+			conf, err := p.DBConf(engine)
+			if err != nil || !strings.Contains(conf, "key_buffer_size=8M") || !strings.Contains(conf, "max_connections = 20") || (engine == "mysql" && strings.Contains(conf, "aria_pagecache")) {
+				t.Fatalf("%s: %s (%v)", engine, conf, err)
+			}
+		}
+		if !strings.Contains(p.PGConf(), "maintenance_work_mem = 16MB") {
+			t.Fatal(p.PGConf())
+		}
+		pool := p.PHPPool("example", "example", "/run/php/example.sock")
+		for _, v := range []string{"pm.max_children = 2", "pm.process_idle_timeout = 5s", "pm.max_requests = 250", "memory_limit] = 128M"} {
+			if !strings.Contains(pool, v) {
+				t.Fatalf("missing %s: %s", v, pool)
+			}
+		}
+		if p.RuntimeMemoryDefault(256) != 128 || p.RuntimeMemoryDefault(192) != 192 || p.RuntimeMemoryDefault(0) != 0 {
+			t.Fatal("runtime defaults")
+		}
+		if p.BrowserPool("pm.max_children = 3\nphp_admin_value[memory_limit] = 192M") != "pm.max_children = 1\nphp_admin_value[memory_limit] = 128M" {
+			t.Fatal("browser defaults")
+		}
+	}
+	if New(Input{RAMMB: 768, CPUs: 4}).Economy || New(Input{RAMMB: 256, CPUs: 4}).Economy {
+		t.Fatal("unexpected economy tier")
 	}
 }

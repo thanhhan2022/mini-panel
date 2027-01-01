@@ -6,6 +6,7 @@
 package backup
 
 import (
+	"compress/gzip"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,6 +27,14 @@ import (
 // Base is the directory that holds every site's backups. Only root can enter it.
 const Base = "/var/backups/mpn"
 
+var sqliteIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,31}$`)
+
+// ValidSQLiteID checks a canonical private database ID.
+func ValidSQLiteID(id string) bool { return sqliteIDRe.MatchString(id) }
+
+// SQLiteFile is the fixed archive payload name for a private database ID.
+func SQLiteFile(id string) string { return "sqlite-" + id + ".sqlite3.gz" }
+
 var stampRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}$`)
 
 // ValidStamp reports whether s looks like 20261104-031500, the name of one backup.
@@ -45,14 +54,15 @@ func Dir(name, stamp string) string { return SiteDir(name) + "/" + stamp }
 type Manifest struct {
 	PHPBackend string
 
-	Site   string
-	Stamp  string
-	Files  bool
-	Htdocs bool
-	DBs    []string
-	PGDBs  []string          // the databases of DBs that are on PostgreSQL (pg_dump), the others are on MariaDB or MySQL
-	Sums   map[string]string // file name to SHA-256, in hex
-	Signed bool              // the mac line was there and is right for this server's key (set by ParseManifest)
+	Site      string
+	Stamp     string
+	Files     bool
+	Htdocs    bool
+	DBs       []string
+	SQLiteIDs []string          // private database IDs belonging to the site's Unix account
+	PGDBs     []string          // the databases of DBs that are on PostgreSQL (pg_dump), the others are on MariaDB or MySQL
+	Sums      map[string]string // file name to SHA-256, in hex
+	Signed    bool              // the mac line was there and is right for this server's key (set by ParseManifest)
 }
 
 const header = "mpn backup 1"
@@ -75,6 +85,9 @@ func (m Manifest) body() string {
 	}
 	for _, d := range m.PGDBs {
 		fmt.Fprintf(&b, "pgdb=%s\n", d)
+	}
+	for _, id := range m.SQLiteIDs {
+		fmt.Fprintf(&b, "sqlite=%s\n", id)
 	}
 	names := make([]string, 0, len(m.Sums))
 	for n := range m.Sums {
@@ -161,9 +174,14 @@ func ParseManifest(text string, key ...[]byte) (Manifest, error) {
 				return Manifest{}, fmt.Errorf("manifest has an invalid database name %q", v)
 			}
 			m.PGDBs = append(m.PGDBs, v)
+		case "sqlite":
+			if !sqliteIDRe.MatchString(v) || contains(m.SQLiteIDs, v) || len(m.SQLiteIDs) >= 256 {
+				return Manifest{}, fmt.Errorf("manifest has an invalid or duplicate SQLite database ID")
+			}
+			m.SQLiteIDs = append(m.SQLiteIDs, v)
 		case "sum":
 			n, h, ok := strings.Cut(v, ":")
-			if !ok || !sumRe.MatchString(h) || (n != "files.tar.gz" && !(strings.HasSuffix(n, ".sql.gz") && dbadmin.ValidName(strings.TrimSuffix(n, ".sql.gz")))) {
+			if !ok || !sumRe.MatchString(h) || (n != "files.tar.gz" && !(strings.HasSuffix(n, ".sql.gz") && dbadmin.ValidName(strings.TrimSuffix(n, ".sql.gz"))) && !(strings.HasPrefix(n, "sqlite-") && strings.HasSuffix(n, ".sqlite3.gz") && sqliteIDRe.MatchString(strings.TrimSuffix(strings.TrimPrefix(n, "sqlite-"), ".sqlite3.gz")))) {
 				return Manifest{}, fmt.Errorf("manifest has an invalid sum line %q", v)
 			}
 			if m.Sums == nil {
@@ -237,8 +255,7 @@ type PG struct {
 //
 // The archive is made by the site's own user, not by root: root reading a directory the user controls could be tricked
 // with a symlink into copying a file the user cannot read, and the user could then get it back with a restore.
-// tar's exit status 1 means only that a file changed while it was read, which is normal on a live site. An empty or
-// cut-off archive (for instance when runuser itself fails, which also exits 1) is caught by gzip -t.
+// A changed or unreadable file is a failed backup, not a successful recovery point.
 func CreatePlan(s site.Site, stamp string, dbs []string, dump string, pgs ...PG) (installer.Plan, error) {
 	var pg PG
 	if len(pgs) > 0 {
@@ -276,7 +293,7 @@ func CreatePlan(s site.Site, stamp string, dbs []string, dump string, pgs ...PG)
 			installer.Run("mkdir", "-m", "0700", dir), // fails when it exists, so a backup is never overwritten
 		}},
 		{Name: "files", Actions: []installer.Action{installer.Run("sh", "-c", fmt.Sprintf(
-			`[ -d %[2]s ] || { echo 'site root %[2]s does not exist' >&2; exit 1; }; umask 077; runuser -u %[1]s -- tar -C %[2]s -czf - . > %[3]s; rc=$?; [ "$rc" -le 1 ] && gzip -t %[3]s || { echo 'archiving the site files failed' >&2; exit 1; }`,
+			`[ -d %[2]s ] || { echo 'site root %[2]s does not exist' >&2; exit 1; }; umask 077; runuser -u %[1]s -- tar -C %[2]s -czf - . > %[3]s; rc=$?; [ "$rc" -eq 0 ] && gzip -t %[3]s || { echo 'archiving the site files failed' >&2; exit 1; }`,
 			s.User, filesRoot(s), files))}},
 	}
 	for _, d := range mysqlDBs {
@@ -311,6 +328,7 @@ func CreatePlan(s site.Site, stamp string, dbs []string, dump string, pgs ...PG)
 	for _, d := range pg.DBs {
 		args = append(args, "-pgdbname", d)
 	}
+	args = append(args, "-sqlite-user", s.User)
 	return append(plan, installer.Step{Name: "manifest", Actions: []installer.Action{
 		installer.Run(append([]string{"/usr/local/bin/mpn"}, args...)...),
 	}}), nil
@@ -324,6 +342,12 @@ func Seal(dir string, m Manifest, key []byte) error {
 	}
 	for _, d := range m.DBs {
 		names = append(names, d+".sql.gz")
+	}
+	for _, id := range m.SQLiteIDs {
+		if !sqliteIDRe.MatchString(id) {
+			return fmt.Errorf("invalid SQLite database ID")
+		}
+		names = append(names, SQLiteFile(id))
 	}
 	m.Sums = map[string]string{}
 	for _, n := range names {
@@ -347,12 +371,22 @@ func Seal(dir string, m Manifest, key []byte) error {
 }
 
 // LoadKey reads KeyFile, making it the first time (32 random bytes, root only).
+// ReadKey reads an existing authentication key. Verification never generates a
+// replacement key if the original was lost.
+func ReadKey(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	k, err := hex.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil || len(k) != 32 {
+		return nil, fmt.Errorf("%s is damaged", path)
+	}
+	return k, nil
+}
+
 func LoadKey(path string) ([]byte, error) {
-	if b, err := os.ReadFile(path); err == nil {
-		k, err := hex.DecodeString(strings.TrimSpace(string(b)))
-		if err != nil || len(k) != 32 {
-			return nil, fmt.Errorf("%s is damaged", path)
-		}
+	if k, err := ReadKey(path); err == nil {
 		return k, nil
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -364,18 +398,31 @@ func LoadKey(path string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), ".backup-key-*")
 	if err != nil {
+		return nil, err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.WriteString(hex.EncodeToString(k) + "\n"); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	// Publish only a fully written key, without replacing a concurrent winner.
+	if err := os.Link(tmp, path); err != nil {
 		if os.IsExist(err) {
-			return LoadKey(path) // made at the same moment by another backup
+			return LoadKey(path)
 		}
 		return nil, err
 	}
-	_, err = f.WriteString(hex.EncodeToString(k) + "\n")
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return k, err
+	return k, nil
 }
 
 // filesRoot is the folder a backup archives and a restore extracts into: htdocs when the web root lies below it, so a site
@@ -514,4 +561,95 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// VerifyLocal authenticates the requested payloads before any restore writes.
+func VerifyLocal(dir, name, stamp string, files bool, dbs []string, key []byte, allowLegacy bool) (Manifest, error) {
+	bad := func(err error) (Manifest, error) { return Manifest{}, err }
+	if !site.ValidName(name) || !ValidStamp(stamp) {
+		return bad(fmt.Errorf("invalid backup identity"))
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return bad(err)
+	}
+	if !info.IsDir() {
+		return bad(fmt.Errorf("backup is not a directory"))
+	}
+	path := filepath.Join(dir, "MANIFEST")
+	info, err = os.Lstat(path)
+	if err != nil {
+		return bad(err)
+	}
+	if !info.Mode().IsRegular() {
+		return bad(fmt.Errorf("backup manifest is not a regular file"))
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return bad(err)
+	}
+	m, err := ParseManifest(string(raw), key)
+	if err != nil {
+		return bad(err)
+	}
+	if m.Site != name || m.Stamp != stamp {
+		return bad(fmt.Errorf("backup identity mismatch"))
+	}
+	legacy := allowLegacy && len(m.SQLiteIDs) == 0 && len(m.Sums) == 0 && !strings.Contains("\n"+string(raw), "\nmac=")
+	if !m.Signed && !legacy {
+		return bad(fmt.Errorf("backup authentication failed"))
+	}
+	if files && !m.Files {
+		return bad(fmt.Errorf("backup has no files"))
+	}
+	if err := checkDBs(name, dbs); err != nil {
+		return bad(err)
+	}
+	var paths []string
+	if files {
+		paths = append(paths, "files.tar.gz")
+	}
+	for _, d := range dbs {
+		if !contains(m.DBs, d) {
+			return bad(fmt.Errorf("database %q missing from backup", d))
+		}
+		paths = append(paths, d+".sql.gz")
+	}
+	// SQLite payloads are authenticated even during a selective restore:
+	// retention and explicit verify must never certify a partial snapshot.
+	for _, id := range m.SQLiteIDs {
+		paths = append(paths, SQLiteFile(id))
+	}
+	if len(paths) == 0 {
+		return bad(fmt.Errorf("nothing selected for restore"))
+	}
+	for _, p := range paths {
+		path := filepath.Join(dir, p)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return bad(err)
+		}
+		if !info.Mode().IsRegular() {
+			return bad(fmt.Errorf("backup %s is not a regular file", p))
+		}
+		if !legacy {
+			if err := CheckFileSum(m, path); err != nil {
+				return bad(fmt.Errorf("backup %s: %w", p, err))
+			}
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return bad(err)
+		}
+		z, err := gzip.NewReader(f)
+		if err == nil {
+			_, err = io.Copy(io.Discard, z)
+			z.Close()
+		}
+		f.Close()
+		if err != nil {
+			return bad(fmt.Errorf("backup %s: invalid gzip: %w", p, err))
+		}
+	}
+	return m, nil
 }

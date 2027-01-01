@@ -17,6 +17,7 @@ import (
 	"mpn/internal/distro"
 	"mpn/internal/installer"
 	"mpn/internal/provision"
+	"mpn/internal/resourceprofile"
 	"mpn/internal/site"
 	"mpn/internal/tune"
 	"mpn/internal/unit"
@@ -90,6 +91,7 @@ func siteSet(args []string) {
 		cur.Kind = site.Kind(*target)
 		cur.PHPVersion, cur.PHPBackend, cur.NodeVersion, cur.PyVersion, cur.Entry, cur.Upstream = "", "", "", "", "", ""
 		cur.PHPIni, cur.NodePort, cur.MemMB = nil, 0, 0
+		cur.PHPExtensions = nil
 	}
 
 	onlyFor := func(flagName string, kinds ...site.Kind) {
@@ -125,6 +127,9 @@ func siteSet(args []string) {
 		refuseCustomVhost(old, "changing the PHP backend")
 	}
 	if given["php"] {
+		if len(cur.PHPExtensions) != 0 && *php != old.PHPVersion {
+			fail(errors.New("reset PHP extension overrides before changing PHP version"))
+		}
 		cur.PHPVersion = *php
 	}
 	if *iniReset {
@@ -177,10 +182,19 @@ func siteSet(args []string) {
 		cur.Upstream = *upstream
 	}
 	fail(cur.Validate())
+	if distro.HostFamily() == distro.Alpine {
+		fail(provision.AlpineValidate(cur))
+		if *apply && cur.Apache() && resourceprofile.Detect().Limited() {
+			fail(fmt.Errorf("Apache hybrid requires the full memory profile"))
+		}
+	}
 	if cur.Kind == site.PHP && (changing || cur.PHPVersion != old.PHPVersion) && !slices.Contains(site.InstalledPHP(), cur.PHPVersion) {
 		fail(fmt.Errorf("php %s is not installed on this machine; install it first with: mpn plan -php %s -apply", cur.PHPVersion, cur.PHPVersion))
 	}
 	if cur.Kind == site.Node && (changing || cur.NodeVersion != old.NodeVersion) && !slices.Contains(site.InstalledNode(unit.NodeRoot), cur.NodeVersion) {
+		if distro.HostFamily() == distro.Alpine {
+			fail(fmt.Errorf("Node.js %s is not installed; install it from Services first", cur.NodeVersion))
+		}
 		fail(fmt.Errorf("node %s is not installed on this machine; install it first with: mpn plan -node %s -apply", cur.NodeVersion, cur.NodeVersion))
 	}
 	if cur.Kind == site.Python && (changing || cur.PyVersion != old.PyVersion) && !slices.Contains(site.InstalledPython("/usr/bin"), cur.PyVersion) {
@@ -201,6 +215,37 @@ func siteSet(args []string) {
 		fmt.Println("# WARNING: nginx does not read .htaccess; migrate rewrite and access-control rules before switching.")
 	}
 	options := provision.Options{Profile: tune.New(tune.Input{RAMMB: *r.ram, CPUs: 1}), TLS: *r.tls, CertDir: *r.certDir, NodeMemMB: *r.nodeMem}
+	if distro.HostFamily() == distro.Alpine {
+		plan, err := provision.AlpineChangePlan(old, cur, options)
+		fail(err)
+		if !*apply {
+			fmt.Print(plan)
+			fmt.Println("# dry run: nothing was changed")
+			return
+		}
+		err = runPlanQuiet(plan)
+		if err == nil {
+			if changing {
+				err = st.ChangeSiteKind(cur, old.Kind)
+			} else {
+				err = st.UpdateSite(cur)
+			}
+		}
+		if err != nil {
+			// The executor restores files but services may already have been
+			// restarted. Re-apply the still-authoritative stored state.
+			recovery, recoveryErr := provision.AlpineChangePlan(cur, old, provision.Options{Profile: options.Profile})
+			if recoveryErr == nil {
+				recoveryErr = runPlanQuiet(recovery)
+			}
+			if recoveryErr != nil {
+				fail(fmt.Errorf("%w; Alpine runtime recovery failed: %v", err, recoveryErr))
+			}
+			fail(fmt.Errorf("%w; restored previous Alpine settings", err))
+		}
+		fmt.Printf("settings of site %q stored on Alpine\n", cur.Name)
+		return
+	}
 	plan, err := provision.ChangePlan(old, cur, options)
 	fail(err)
 	bg, err := st.BgServices(cur.Name)
@@ -264,8 +309,12 @@ func siteSet(args []string) {
 		fmt.Printf("website %q changed from %s to %s\n", cur.Name, old.Kind, cur.Kind)
 		return
 	}
-	if err := runPlanQuiet(plan); err != nil {
-		if old.Apache() || cur.Apache() {
+	err = runPlanQuiet(plan)
+	if err == nil {
+		err = st.UpdateSite(cur)
+	}
+	if err != nil {
+		if old.Apache() || cur.Apache() || old.PHPProfileName() != "" || cur.PHPProfileName() != "" {
 			// File rollback alone cannot undo already restarted services. Re-apply the
 			// stored state, which remains authoritative until the change succeeds.
 			recovery, recoveryErr := provision.ChangePlan(cur, old, provision.Options{Profile: tune.New(tune.Input{RAMMB: *r.ram, CPUs: 1}), TLS: old.TLS, CertDir: *r.certDir, NodeMemMB: *r.nodeMem})
@@ -278,7 +327,6 @@ func siteSet(args []string) {
 		}
 		fail(err)
 	}
-	fail(st.UpdateSite(cur))
 	fmt.Printf("settings of site %q stored\n", cur.Name)
 }
 

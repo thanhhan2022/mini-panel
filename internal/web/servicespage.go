@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"mpn/internal/ctl"
+	"mpn/internal/distro"
 	"mpn/internal/services"
 	"mpn/internal/webauth"
 )
@@ -42,16 +43,16 @@ func (s *Server) servicesPage(w http.ResponseWriter, r *http.Request, ss webauth
 	for _, g := range svcOrder {
 		grp := svcGroup{Key: g}
 		for _, it := range items {
-			if it.Group == g {
+			if it.Group == g && s.Resource.Service(it.Key) {
 				grp.Items = append(grp.Items, it)
 				grp.LegacyAuth = grp.LegacyAuth || (it.Installable && it.Note == "legacyauth")
 			}
 		}
-		if len(grp.Items) > 0 || (g == services.GroupApache && v.Error == "") {
+		if len(grp.Items) > 0 || (g == services.GroupApache && v.Error == "" && !s.Resource.Limited() && distro.HostFamily() != distro.Alpine) {
 			v.Groups = append(v.Groups, grp)
 		}
 	}
-	s.show(w, http.StatusOK, ss, view{Page: "services", Svc: v})
+	s.show(w, http.StatusOK, ss, view{Page: "services", Svc: v, AlpineLab: distro.HostFamily() == distro.Alpine})
 }
 
 func (s *Server) serviceStopConfirm(w http.ResponseWriter, r *http.Request, ss webauth.Session) {

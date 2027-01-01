@@ -4,6 +4,7 @@ package web
 
 import (
 	"log"
+	"mpn/internal/resourceprofile"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 )
 
 type Server struct {
+	Resource resourceprofile.Mode
 	Account  func() (webauth.Account, error) // read on every login, so a new password applies at once
 	Sessions *webauth.Sessions
 	Throttle *webauth.Throttle
@@ -84,6 +86,7 @@ type Server struct {
 	// accountMu makes reading the account, checking a code against it and saving the used step one step, so a code works once.
 	accountMu sync.Mutex
 	twofa     twoFactor
+	actions   actionProtection
 	// PanelDomainFile is the nginx file of the panel's name on port 443. When it exists and a request came to that plain address, the
 	// database browser is opened under /pma/ of the name and not on its own port.
 	PanelDomainFile string
@@ -111,7 +114,7 @@ type routeMux interface {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.routes(mux)
-	return s.guard(mux)
+	return browserNotices(s.guard(mux))
 }
 
 // routes registers every address of the panel. Each authenticated one must also have a rule in accessRules (access.go).
@@ -187,6 +190,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			if limit := bodyLimit(r.URL.Path); limit > 0 {
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
 			}
+		}
+		if !resourcePath(s.Resource, r.URL.Path) {
+			http.NotFound(w, r)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -278,12 +285,17 @@ func (s *Server) auth(h func(http.ResponseWriter, *http.Request, webauth.Session
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
+		if r.Method == http.MethodPost && actionGroup(r) != "" && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "invalid form", http.StatusBadRequest)
+				return
+			}
+		}
 		if r.Method == http.MethodPost && !s.Sessions.CheckCSRF(c.Value, r.PostFormValue("csrf")) {
 			http.Error(w, "invalid form token; go back, reload the page and try again", http.StatusForbidden)
 			return
 		}
-		if !s.allowed(r, ss) {
-			s.deny(w, r, ss)
+		if !s.authorizeAction(w, r, ss) {
 			return
 		}
 		h(w, r, ss)
@@ -375,6 +387,9 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, ss webauth.Sessi
 }
 
 type view struct {
+	Resource                                    resourceprofile.Mode
+	AlpineLab                                   bool
+	AlpinePublic                                bool
 	ChangeKind                                  string
 	Page, User, CSRF, Error, Title, Nav, Kind   string
 	SetupLocked                                 bool // the setup page was opened without the key of the setup link
@@ -435,6 +450,7 @@ type view struct {
 	CF                                         *cfView
 	SM                                         *siteMailView
 	Settings                                   *settingsView
+	Action2FA                                  *actionChallengeView
 	Users                                      *usersView
 	Need2FA                                    bool   // the sign-in page asks for the code of the app
 	Pending                                    string // the sign-in that waits for it
@@ -450,6 +466,12 @@ type view struct {
 	Locales                                    []string
 	Mon                                        *monView
 	DBs                                        []dbRow
+	SQLiteDBs                                  []sqliteRow
+	SQLiteOn                                   bool
+	SQLiteBrowse                               bool
+	SQLiteBrowser                              *sqliteBrowser
+	SQLiteManager                              *sqliteManagerView
+	SQLiteError                                string
 	DBRemote                                   *dbRemote
 	DBSet                                      *dbSetView
 	Backups                                    []backupRow
@@ -458,6 +480,7 @@ type view struct {
 	BackupCloud                                bool // the copy off the server is on, so the number on this server can be lower
 	SiteNames                                  []string
 	PHPVersions                                []string
+	IonCubeLimits                              map[string]string
 	NodeVersions                               []string
 	Result                                     *result
 	Confirm                                    *confirm

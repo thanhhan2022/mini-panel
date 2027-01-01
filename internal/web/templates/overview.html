@@ -39,7 +39,7 @@
 </section>
 {{end}}
 
-{{with .Dom}}
+{{if not .AlpineLab}}{{with .Dom}}
 {{if call $.Can "full"}}<form method="post" action="/sites/{{$.Site.Name}}/domain" class="card mt-4 p-6" autocomplete="off">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <h2 class="h-section">{{T "dm.title"}}</h2>
@@ -72,9 +72,9 @@
   {{if .TLS}}<p class="alert-warn mt-5">{{T "dm.warn.ssl"}}</p>{{end}}
   <div class="mt-6 flex items-center gap-3"><button class="btn-primary">{{T "dm.save"}}</button><a class="btn-secondary" href="/sites/{{$.Site.Name}}">{{T "dm.reset"}}</a></div>
 </form>{{end}}
-{{end}}
+{{end}}{{end}}
 
-{{if and .Admin $o}}
+{{if and .Admin $o (not (and .AlpineLab .Site.App))}}
 <section id="change-kind" class="card mt-4 p-6">
   <h2 class="h-section">{{T "kind.change"}}</h2>
   <p class="hint">{{T (printf "kind.%s" .Site.Kind)}}</p>
@@ -96,7 +96,7 @@
     <input type="hidden" name="from_kind" value="{{.Site.Kind}}">
     <p class="text-sm font-medium">{{T (printf "kind.%s" .Site.Kind)}} → {{T (printf "kind.%s" $kind)}}</p>
     <p class="hint">{{T "kind.change.hint"}}</p>
-    {{if and (ne $kind "proxy") (not $o.RootOutside)}}
+    {{if and (not .AlpineLab) (ne $kind "proxy") (not $o.RootOutside)}}
     <div>
       <label class="label" for="kind-root">{{T "ov.root.sub"}}</label>
       <input id="kind-root" name="root_sub" class="field font-mono" value="{{$o.RootSub}}">
@@ -159,12 +159,12 @@
 </section>
 {{end}}
 
-{{if call .Can "manage"}}<form method="post" action="/sites/{{.Site.Name}}/settings" class="card mt-4 p-6" autocomplete="off">
+{{if and (call .Can "manage") (or .Admin (not (and .AlpineLab (eq .Site.Kind "proxy"))))}}<form method="post" action="/sites/{{.Site.Name}}/settings" class="card mt-4 p-6" autocomplete="off">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <h2 class="h-section">{{T "ov.settings"}}</h2>
   <p class="mt-1 text-sm text-muted-foreground">{{T "ov.settings.sub"}}</p>
 
-  {{if ne $o.Kind "proxy"}}
+  {{if and (not .AlpineLab) (ne $o.Kind "proxy")}}
   <fieldset class="mt-6">
     <legend class="text-sm font-semibold">{{T "ov.root.title"}}</legend>
     {{if $o.RootOutside}}
@@ -186,11 +186,12 @@
     <label for="s-backend" class="label mt-3">{{T "ov.php.backend"}}</label>
     <select id="s-backend" name="php_backend" class="field max-w-xs">
       <option value="nginx"{{if ne $o.PHPBackend "apache"}} selected{{end}}>Nginx</option>
-      <option value="apache"{{if eq $o.PHPBackend "apache"}} selected{{end}}>Apache hybrid</option>
+      {{if not .Resource.Limited}}<option value="apache"{{if eq $o.PHPBackend "apache"}} selected{{end}}>Apache hybrid</option>{{end}}
     </select>
     <p class="hint">{{T "ov.php.backend.hint"}}</p>
     <label for="s-php" class="label mt-3">{{T "ov.php.version"}}</label>
-    <select id="s-php" name="php" class="field max-w-xs">{{range $v := $o.PHPVersions}}<option{{if eq $v $o.PHPVersion}} selected{{end}}>{{$v}}</option>{{end}}</select>
+    <select id="s-php" name="php" class="field max-w-xs">{{range $v := $o.PHPVersions}}<option value="{{$v}}"{{if eq $v $o.PHPVersion}} selected{{end}}>{{$v}}{{with index $.IonCubeLimits $v}} — {{T "ioncube.unavailable"}}{{end}}</option>{{end}}</select>
+    {{if .IonCubeLimits}}<p class="hint">{{T "ioncube.selection"}}</p>{{end}}
     <p class="hint">{{T "ov.php.notinstalled"}}</p>
 
     <h3 class="mt-6 text-sm font-medium text-foreground">{{T "ov.php.common"}}</h3>
@@ -306,6 +307,35 @@
   {{end}}
 
   <div class="mt-8 flex items-center gap-3"><button class="btn-primary">{{T "ov.save"}}</button><a class="btn-secondary" href="/sites/{{.Site.Name}}">{{T "ov.reset"}}</a></div>
+</form>{{end}}
+
+{{if and $o.IonCubeReason (not .Resource.Limited) (call .Can "manage")}}
+<div role="status" class="alert-warn mt-4">{{T "ioncube.current" $o.PHPVersion}} {{T $o.IonCubeReason}} {{T "ioncube.selection"}}</div>
+{{end}}
+{{if and $o.Extensions (not .Resource.Limited) (call .Can "manage")}}
+<form method="post" action="/sites/{{.Site.Name}}/extensions" class="card mt-4 p-6" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="php" value="{{$o.PHPVersion}}">
+  <h2 class="h-section">{{T "ext.title"}}</h2>
+  <p class="mt-1 text-sm text-muted-foreground">{{T "ext.hint"}}</p>
+  <div class="mt-4 divide-y divide-border">
+    {{range $o.Extensions}}
+    <div class="flex flex-wrap items-center justify-between gap-2 py-2">
+      <div><span class="font-mono text-sm">{{.ID}}</span> <span class="{{if .Effective}}badge-teal{{else}}badge-gray{{end}}">{{if .Effective}}{{T "ext.on"}}{{else}}{{T "ext.off"}}{{end}}</span></div>
+      {{if .CanSet}}
+      <select class="field max-w-xs" name="ext_{{.ID}}" aria-label="{{.ID}}">
+        <option value="inherit"{{if eq .Choice "inherit"}} selected{{end}}>{{T "ext.inherit"}}</option>
+        <option value="on"{{if eq .Choice "on"}} selected{{end}}>{{T "ext.on"}}</option>
+        <option value="off"{{if eq .Choice "off"}} selected{{end}}>{{T "ext.off"}}</option>
+      </select>
+      {{else}}<span class="text-sm text-muted-foreground">{{if and (eq .ID "ioncube") $o.IonCubeReason}}{{T "ioncube.unavailable"}}{{else}}{{T "ext.fixed"}}{{end}}</span>{{end}}
+    </div>
+    {{end}}
+  </div>
+  <div class="mt-5 flex flex-wrap gap-2">
+    <button class="btn-primary">{{T "ov.save"}}</button>
+    <button class="btn-secondary" name="reset" value="1">{{T "ext.reset"}}</button>
+  </div>
 </form>{{end}}
 
 {{end}}
@@ -442,12 +472,13 @@
 <section class="card mt-4 p-6">
   <h2 class="h-section">{{T "ssh.title"}}</h2>
   <p class="mt-1 text-sm text-muted-foreground">{{T "ssh.sub"}}</p>
+  {{if .AlpineLab}}<p class="hint mt-3">{{T "alpine.ssh.local"}}</p>{{end}}
   <dl class="mt-5 grid gap-x-8 gap-y-4 text-sm sm:grid-cols-2 lg:grid-cols-5">
     <div><dt class="text-muted-foreground">{{T "ssh.state"}}</dt><dd class="mt-0.5">{{if .SSHEnabled}}<span class="badge-teal">{{T "ssh.on"}}</span>{{else}}<span class="badge-amber">{{T "ssh.off"}}</span>{{end}}</dd></div>
     {{if .SSHEnabled}}
     <div><dt class="text-muted-foreground">{{T "ssh.key"}}</dt><dd class="mt-0.5">{{if eq .KeyStatus "ok"}}<span class="badge-teal">{{T "ssh.key.ok"}}</span>{{else if eq .KeyStatus "broken"}}<span class="badge-rose">{{T "ssh.key.broken"}}</span>{{else}}<span class="badge-gray">{{T "ssh.key.unknown"}}</span>{{end}}</dd></div>
     <div><dt class="text-muted-foreground">{{T "ssh.host"}}</dt><dd class="mt-0.5 font-mono text-[13px] font-medium break-all">{{.SSHHost}}</dd></div>
-    <div><dt class="text-muted-foreground">{{T "ssh.port"}}</dt><dd class="mt-0.5 font-mono text-[13px] font-medium">22</dd></div>
+    <div><dt class="text-muted-foreground">{{T "ssh.port"}}</dt><dd class="mt-0.5 font-mono text-[13px] font-medium">{{if .AlpineLab}}22022{{else}}22{{end}}</dd></div>
     <div><dt class="text-muted-foreground">{{T "ssh.user"}}</dt><dd class="mt-0.5 font-mono text-[13px] font-medium">{{.Site.User}}</dd></div>
     {{end}}
   </dl>

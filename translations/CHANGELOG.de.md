@@ -6,6 +6,23 @@ Alle wichtigen Änderungen an Mini Panel werden hier festgehalten. Versionsnumme
 
 ## [Unreleased]
 
+## [1.5.0] - 2027-01-01
+
+- Mindestens 256 MiB RAM; 512 MiB empfohlen. Bei 256 MiB: statische Websites, Reverse-Proxy, PHP und SQLite-CLI; Datenbankverwaltung, schwere Dienste und Hintergrund-Apps sind ausgeblendet. 128 MiB werden nicht offiziell unterstützt.
+- Alpine Linux 3.25 (amd64/arm64) nutzt OpenRC und musl-Pakete. HTTPS-Panel fest auf 2610; Websites standardmäßig öffentlich (80/443), SSH/SFTP separat. MySQL fehlt auf Alpine; MariaDB, PostgreSQL und Valkey (Redis-Protokoll) stehen im vollständigen Profil bereit.
+- RAM-Erkennung unter systemd korrigiert: Prozesslimits blenden Funktionen nicht mehr fälschlich aus.
+- Nginx 1.30.9 auf allen Familien. PageSpeed auf Debian/Ubuntu, EL und Alpine amd64/arm64 im vollständigen Speicherprofil (nominell ab 512 MiB); ModSecurity mit OWASP CRS ist auf allen drei OS-Familien verfügbar und wird auf Alpine im vollständigen Speicherprofil beim Aktivieren automatisch installiert. SELinux enforcing beibehalten.
+- PHP 5.6, 7.0–7.4, 8.0–8.5 und Node.js 18/20/22/24/26; alte Versionen nur zur Kompatibilität. Website-Übersicht → PHP-Erweiterungen: je Website schalten; ionCube bei Kompatibilität vorbereitet und zunächst deaktiviert. Integrierte oder nicht verfügbare Module sind nicht umschaltbar.
+- SQLite optional, ohne Daemon. Unter Dienste installieren; im vollständigen Profil unter Website → Datenbanken private Dateien außerhalb des Webroots erstellen, löschen und verwalten. Zeilen/Tabellen bearbeiten und JSON, CSV sowie SQL-Literal-INSERT importieren/exportieren (100 Zeilen / 64 KiB pro Import, seitenweise Export). Kein beliebiges SQL oder vollständiger Dump; signierte Backups für vollständige Wiederherstellung.
+- Kontoeinstellungen: TOTP nur für Anmeldung oder ausgewählte sensible Aktionen, später änderbar. Delegierte Rechte gelten nicht für neu erstellte Websites. Rohe nginx-Konfiguration nur für globale Administratoren. DB-Browser-Tickets sind begrenzt und laufen ab.
+- Backups enthalten konsistente WAL-fähige SQLite-Snapshots; Wiederherstellung überschreibt keine bestehende ID. Auf Alpine läuft der DNS-Agent separat mit OpenRC; autoritatives DNS benötigt TCP und UDP 53.
+
+- Alpine 3.25: bei Bedarf `apk add curl` ausführen. Websites sind standardmäßig über IPv4 und IPv6 (80/443) öffentlich; diese Ports in der Provider-Firewall freigeben. Panel-Port 2610 ist fest. Vor Updates sichern; ein Binär-Rollback stellt nicht alle Daten wieder her. Alpine unterstützt die Deinstallation über die Update-Seite oder `mpn uninstall` mit optionaler Website-Sicherung. E-Mail und DNS vorher separat exportieren.
+- Systemd-Hintergrunddienste, rohe vHosts und systemd-Protokollanweisungen gelten für Debian/Ubuntu und EL, nicht Alpine. Unter Alpine verfügbare Website-Protokolle nutzen. Rohe vHosts dürfen nur globale Administratoren bearbeiten.
+- Das volle Alpine-Speicherprofil (nominell ab 512 MiB) unterstützt den WordPress-Manager und Ein-Klick-PHP-Apps mit Nginx oder Apache-Hybrid sowie nativem oder selbst kompiliertem PHP gemäß Mindestversion (WordPress ≥7.4; Laravel/Yii ≥8.2; CodeIgniter/CakePHP ≥8.2; phpBB ≥7.2). PHP 8.1/8.2 nutzen bei Bedarf ein geprüftes intl-Modul. Für Composer-Apps wird 1 GiB RAM empfohlen. Altes PHP dient nur der Kompatibilität; Sicherheitsprüfungen der Abhängigkeiten bleiben aktiv. SSH/SFTP wird pro Website aktiviert.
+
+[ionCube](https://github.com/marixdev/mini-panel/blob/main/docs/ioncube-compatibility.md)
+
 ## [1.4.1] - 2026-12-27
 
 - Automatische BIND9-Installation und primäres lokales DNS für AlmaLinux, Rocky Linux, CentOS Stream und RHEL. Der Dienst nutzt native RPM-Pakete und SELinux-Kontexte; bestehende Debian- und Ubuntu-Konfigurationen bleiben unverändert.

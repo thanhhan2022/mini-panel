@@ -39,6 +39,7 @@ func terminalPolicy(nonce string) string { return stylePolicy(nonce) }
 
 func (s *Server) terminalPages(mux routeMux) {
 	mux.HandleFunc("GET /sites/{name}/terminal", s.auth(s.terminalPage))
+	mux.HandleFunc("POST /sites/{name}/terminal/authorize", s.auth(s.terminalAuthorize))
 	mux.HandleFunc("GET /sites/{name}/terminal/history", s.auth(s.terminalHistory))
 	mux.HandleFunc("GET /sites/{name}/terminal/ws", s.auth(s.terminalSocket))
 	mux.HandleFunc("GET /sites/{name}/terminal/snippets", s.auth(s.terminalSnippets))
@@ -54,6 +55,9 @@ func (s *Server) terminalPage(w http.ResponseWriter, r *http.Request, ss webauth
 	row, status, msg := s.findSiteText(T, r.PathValue("name"))
 	if status != 0 {
 		http.Error(w, msg, status)
+		return
+	}
+	if !s.terminalPageAllowed(w, r, ss, row) {
 		return
 	}
 	raw := make([]byte, 16)
@@ -96,6 +100,9 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request, ss webau
 	}
 	if c, err := r.Cookie(s.cookieName()); err != nil || !s.Sessions.CheckCSRF(c.Value, r.URL.Query().Get("csrf")) {
 		http.Error(w, "invalid form token", http.StatusForbidden)
+		return
+	}
+	if !s.terminalSocketAllowed(w, r, ss, row) {
 		return
 	}
 	if s.Dialer == nil {

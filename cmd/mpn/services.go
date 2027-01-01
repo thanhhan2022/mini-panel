@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"mpn/internal/resourceprofile"
 	"os"
 	"os/exec"
 	"regexp"
@@ -59,6 +60,18 @@ func servicesProbe() services.Probe {
 
 // unitOf finds the unit that a service key stands for on this machine, or "".
 func unitOf(key string) string {
+	if distro.HostFamily() == distro.Alpine {
+		name := key
+		switch key {
+		case services.Postgres:
+		case "database":
+			name = "mariadb"
+		default:
+			return ""
+		}
+		id, _ := monitor.OpenRCState(name)
+		return id
+	}
 	cands, _ := services.Candidates(key)
 	for _, u := range cands {
 		if id, _ := monitor.SystemdState(u); id != "" {
@@ -110,7 +123,13 @@ func alreadyInstalled(key string) bool {
 		return postgresInstalled()
 	case key == services.Adminer:
 		return fileExists(installer.AdminerVersionFile)
+	case key == services.SQLite:
+		return fileExists(services.SQLiteBinary)
 	case key == services.Redis || key == services.Memcached:
+		if distro.HostFamily() == distro.Alpine {
+			_, bin, _ := installer.AlpineCachePackage(key)
+			return fileExists(bin)
+		}
 		return slices.ContainsFunc(installer.CacheBinaries(key), fileExists)
 	}
 	return false
@@ -118,10 +137,7 @@ func alreadyInstalled(key string) bool {
 
 // hostProfile sizes the settings of what is installed to this machine, the way a first install does.
 func hostProfile() tune.Profile {
-	ram, _ := readMeminfo()
-	if ram <= 0 {
-		ram = 1024
-	}
+	ram := resourceprofile.RAMMiB()
 	return tune.New(tune.Input{RAMMB: ram, CPUs: runtime.NumCPU()})
 }
 
@@ -170,7 +186,7 @@ func installPlan(key, series string) (installer.Plan, error) {
 		default:
 			engine = "mysql"
 		}
-		return installer.PMAPlan(installer.Options{Target: t, Engine: engine, PanelPort: l.Panel[0], PHPVersions: site.InstalledPHP()})
+		return installer.PMAPlan(installer.Options{Target: t, Profile: hostProfile(), Engine: engine, PanelPort: l.Panel[0], PHPVersions: site.InstalledPHP()})
 	case services.Postgres:
 		return installer.PostgresPlan(installer.Options{Target: t, Profile: hostProfile(), PGSeries: series, PHPVersions: site.InstalledPHP()})
 	case services.Adminer:
@@ -182,6 +198,8 @@ func installPlan(key, series string) (installer.Plan, error) {
 			return nil, fmt.Errorf("Adminer needs PostgreSQL, and it is not installed on this machine")
 		}
 		return installer.AdminerPlan(installer.Options{Target: t, Profile: hostProfile(), PanelPort: panelPortOf(), PHPVersions: site.InstalledPHP()})
+	case services.SQLite:
+		return installer.SQLitePlan(distro.Current())
 	case services.Redis, services.Memcached:
 		return installer.CachePlan(key, t, site.InstalledPHP())
 	}
@@ -289,6 +307,22 @@ func runServices(args []string) {
 	action := fs.String("action", "", "control: start, stop, restart or reload")
 	apply := fs.Bool("apply", false, "change this machine (Linux, root); otherwise only check")
 	_ = fs.Parse(args[1:])
+	if *apply && (sub == "install" || (sub == "control" && *action != "stop")) && !resourceprofile.Detect().Service(*key) {
+		fail(fmt.Errorf("service unavailable on this memory profile"))
+	}
+
+	if distro.HostFamily() == distro.Alpine {
+		raw, err := os.ReadFile("/etc/os-release")
+		fail(err)
+		if !distro.ExperimentalAlpine(string(raw)) {
+			fail(fmt.Errorf("experimental service management requires Alpine 3.25"))
+		}
+		if *series != "" && (sub != "install" || *key != services.Postgres) {
+			fail(fmt.Errorf("Alpine -series is only supported for PostgreSQL installation"))
+		}
+		runAlpineServices(sub, *key, *action, *series, *asJSON, *apply)
+		return
+	}
 
 	switch sub {
 	case "status":

@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -12,10 +13,15 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"mpn/internal/backup"
 	"mpn/internal/dbadmin"
+	"mpn/internal/distro"
 	"mpn/internal/executor"
 	"mpn/internal/installer"
+	"mpn/internal/provision"
+	"mpn/internal/resourceprofile"
 	"mpn/internal/site"
 	"mpn/internal/store"
 )
@@ -24,6 +30,13 @@ func runBackup(args []string) {
 	if len(args) == 0 {
 		backupUsage()
 	}
+	if distro.HostFamily() == distro.Alpine {
+		switch args[0] {
+		case "create", "list", "restore", "prune", "keep", "seal", "verify", "local":
+		default:
+			fail(errors.New("only local backups are ported on Alpine"))
+		}
+	}
 	switch args[0] {
 	case "create":
 		backupCreate(args[1:])
@@ -31,6 +44,8 @@ func runBackup(args []string) {
 		backupList(args[1:])
 	case "restore":
 		backupRestore(args[1:])
+	case "verify":
+		backupVerify(args[1:])
 	case "prune":
 		backupPrune(args[1:])
 	case "keep":
@@ -45,7 +60,7 @@ func runBackup(args []string) {
 }
 
 func backupUsage() {
-	fmt.Fprintln(os.Stderr, "usage: mpn backup <create|list|restore|prune|keep|local> [flags]   (create -h for the flags)")
+	fmt.Fprintln(os.Stderr, "usage: mpn backup <create|list|verify|restore|prune|keep|local> [flags]   (create -h for the flags)")
 	os.Exit(2)
 }
 
@@ -108,6 +123,7 @@ func backupSeal(args []string) {
 	name := fs.String("site", "", "site")
 	stamp := fs.String("stamp", "", "name of the backup")
 	htdocs := fs.Bool("htdocs", false, "files.tar.gz holds the whole htdocs")
+	sqliteUser := fs.String("sqlite-user", "", "marked account for SQLite snapshots")
 	var dbs, pgdbs multiFlag
 	fs.Var(&dbs, "dbname", "a database in the backup (repeat)")
 	fs.Var(&pgdbs, "pgdbname", "a PostgreSQL database in the backup (repeat)")
@@ -127,7 +143,12 @@ func backupSeal(args []string) {
 	key, err := backup.LoadKey(backup.KeyFile)
 	fail(err)
 	all := append(append([]string{}, dbs...), pgdbs...)
-	fail(backup.Seal(*dir, backup.Manifest{Site: *name, Stamp: *stamp, Files: true, Htdocs: *htdocs, DBs: all, PGDBs: pgdbs, PHPBackend: *backend}, key))
+	var sqliteIDs []string
+	if *sqliteUser != "" {
+		sqliteIDs, err = sqliteArchive(sqliteIdentity(*name, *sqliteUser), *dir)
+		fail(err)
+	}
+	fail(backup.Seal(*dir, backup.Manifest{Site: *name, Stamp: *stamp, Files: true, Htdocs: *htdocs, DBs: all, PGDBs: pgdbs, SQLiteIDs: sqliteIDs, PHPBackend: *backend}, key))
 }
 
 // multiFlag is a flag that may be given more than once.
@@ -147,14 +168,39 @@ func dirSizeMB(dir string) float64 {
 	return float64(n) / (1 << 20)
 }
 
+// lockBackupSite serializes local and cloud mutations for one website.
+func lockBackupSite(name string) (*os.File, error) {
+	if !site.ValidName(name) {
+		return nil, errors.New("invalid backup site")
+	}
+	dir := "/run/mpn-backup-locks"
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("backup operation already running for %q: %w", name, err)
+	}
+	return f, nil
+}
+
 func backupCreate(args []string) {
 	fs := flag.NewFlagSet("backup create", flag.ExitOnError)
 	db := fs.String("db", defaultDB, "mpn database path")
 	name := fs.String("site", "", "site to back up")
 	all := fs.Bool("all", false, "back up every site")
 	keep := fs.Int("keep", 0, "afterwards delete all but this many newest backups of each site (0 keeps everything)")
+	scheduled := fs.Bool("scheduled", false, "skip automatically scheduled backups on low-memory profiles")
 	apply := fs.Bool("apply", false, "make the backup (Linux, root); otherwise only the plan is printed")
 	_ = fs.Parse(args)
+	if *scheduled && resourceprofile.Detect().Limited() {
+		fmt.Println("scheduled backup skipped on low-memory profile")
+		return
+	}
 	st := openStore(*db)
 	defer st.Close()
 	sites := sitesFor(st, *name, *all)
@@ -165,57 +211,77 @@ func backupCreate(args []string) {
 		failed++
 	}
 	for _, s := range sites {
-		dbs, err := st.ListDatabases(s.Name)
-		if err != nil {
-			report(s, err)
-			continue
-		}
-		names, pgNames := splitByEngine(dbs)
-		dump := "/usr/bin/mysqldump" // only shown in a dry run
-		pg := backup.PG{Dump: "/usr/lib/postgresql/18/bin/pg_dump", DBs: pgNames}
-		if *apply && len(names) > 0 {
-			requireLinuxRoot()
-			if dump, err = dbadmin.DetectDump(); err != nil {
+		func() {
+			if *apply {
+				requireLinuxRoot()
+				lock, err := lockBackupSite(s.Name)
+				if err != nil {
+					report(s, err)
+					return
+				}
+				defer lock.Close()
+			}
+			dbs, err := st.ListDatabases(s.Name)
+			if err != nil {
 				report(s, err)
-				continue
+				return
 			}
-		}
-		if *apply && len(pgNames) > 0 {
-			requireLinuxRoot()
-			if pg.Dump, err = pgDump(); err != nil {
+			names, pgNames := splitByEngine(dbs)
+			if distro.HostFamily() == distro.Alpine {
+				if err := provision.AlpineValidate(s); err != nil {
+					report(s, err)
+					return
+				}
+			}
+			dump := "/usr/bin/mysqldump" // only shown in a dry run
+			pg := backup.PG{Dump: "/usr/lib/postgresql/18/bin/pg_dump", DBs: pgNames}
+			if *apply && len(names) > 0 {
+				requireLinuxRoot()
+				if dump, err = dbadmin.DetectDump(); err != nil {
+					report(s, err)
+					return
+				}
+			}
+			if *apply && len(pgNames) > 0 {
+				requireLinuxRoot()
+				if pg.Dump, err = pgDump(); err != nil {
+					report(s, err)
+					return
+				}
+			}
+			plan, err := backup.CreatePlan(s, stamp, append(names, pgNames...), dump, pg)
+			if err != nil {
 				report(s, err)
-				continue
+				return
 			}
-		}
-		plan, err := backup.CreatePlan(s, stamp, append(names, pgNames...), dump, pg)
-		if err != nil {
-			report(s, err)
-			continue
-		}
-		if !*apply {
-			fmt.Printf("# site %s\n%s", s.Name, plan)
-			continue
-		}
-		dir := backup.Dir(s.Name, stamp)
-		_, statErr := os.Stat(dir)
-		if statErr == nil {
-			report(s, fmt.Errorf("a backup named %s already exists (another backup ran in the same second); wait a moment and run it again", stamp))
-			continue
-		}
-		fmt.Printf("backing up %s\n", s.Name)
-		if err := applyPlan(plan); err != nil {
-			if statErr != nil { // this run made the directory, so the half-finished backup goes away with it
-				_ = os.RemoveAll(dir)
+			if !*apply {
+				fmt.Printf("# site %s\n%s", s.Name, plan)
+				return
 			}
-			report(s, err)
-			continue
-		}
-		fmt.Printf("saved %s (%.1f MB)\n", dir, dirSizeMB(dir))
-		if n := keepFor(st, s.Name, *keep); n > 0 {
-			if err := pruneSite(s.Name, n); err != nil {
+			dir := backup.Dir(s.Name, stamp)
+			_, statErr := os.Stat(dir)
+			if statErr == nil {
+				report(s, fmt.Errorf("a backup named %s already exists (another backup ran in the same second); wait a moment and run it again", stamp))
+				return
+			}
+			if !os.IsNotExist(statErr) {
+				report(s, statErr)
+				return
+			}
+			fmt.Printf("backing up %s\n", s.Name)
+			if err := applyPlan(plan); err != nil {
+				// Retain an incomplete directory for diagnosis rather than deleting
+				// a directory that could have been created by an external process.
 				report(s, err)
+				return
 			}
-		}
+			fmt.Printf("saved %s (%.1f MB)\n", dir, dirSizeMB(dir))
+			if n := keepFor(st, s.Name, *keep); n > 0 {
+				if err := pruneSite(s.Name, n); err != nil {
+					report(s, err)
+				}
+			}
+		}()
 	}
 	if !*apply {
 		fmt.Println("# dry run: nothing was changed. Add -apply to make the backup.")
@@ -255,7 +321,7 @@ func backupList(args []string) {
 				continue
 			}
 			dbs := append([]string{}, m.DBs...)
-			rows = append(rows, backupRow{Site: n, Backup: s, State: "ok", Files: m.Files, Databases: dbs, SizeMB: dirSizeMB(backup.Dir(n, s))})
+			rows = append(rows, backupRow{Site: n, Backup: s, State: "ok", Files: m.Files, Databases: dbs, SQLiteIDs: m.SQLiteIDs, SizeMB: dirSizeMB(backup.Dir(n, s))})
 		}
 	}
 	if *asJSON {
@@ -273,9 +339,42 @@ func backupList(args []string) {
 			fmt.Fprintf(w, "%s\t%s\t%s\t\t\t\n", r.Site, r.Backup, strings.ToUpper(r.State))
 			continue
 		}
-		fmt.Fprintf(w, "%s\t%s\tok\t%s\t%s\t%.1f MB\n", r.Site, r.Backup, files, strings.Join(r.Databases, ","), r.SizeMB)
+		fmt.Fprintf(w, "%s\t%s\tok\t%s\t%s\t%.1f MB\n", r.Site, r.Backup, files, strings.Join(append(append([]string{}, r.Databases...), r.SQLiteIDs...), ","), r.SizeMB)
 	}
 	fail(w.Flush())
+}
+
+// backupVerify checks the complete recovery point without extracting files or
+// contacting the database servers. Only an authenticated backup is accepted.
+func backupVerify(args []string) {
+	fs := flag.NewFlagSet("backup verify", flag.ExitOnError)
+	name := fs.String("site", "", "site name")
+	stamp := fs.String("backup", "latest", "backup stamp or latest")
+	_ = fs.Parse(args)
+	requireLinuxRoot()
+	if !site.ValidName(*name) {
+		fail(errors.New("invalid site name"))
+	}
+	lock, err := lockBackupSite(*name)
+	fail(err)
+	defer lock.Close()
+	if *stamp == "latest" {
+		complete, _ := listStamps(*name)
+		if len(complete) == 0 {
+			fail(errors.New("no finished backup"))
+		}
+		*stamp = complete[len(complete)-1]
+	}
+	if !backup.ValidStamp(*stamp) {
+		fail(errors.New("invalid backup stamp"))
+	}
+	m, err := readManifest(*name, *stamp)
+	fail(err)
+	key, err := backup.ReadKey(backup.KeyFile)
+	fail(err)
+	_, err = backup.VerifyLocal(backup.Dir(*name, *stamp), *name, *stamp, m.Files, m.DBs, key, false)
+	fail(err)
+	fmt.Printf("verified backup %s of site %q: authenticated manifest, payload checksums and gzip integrity\n", *stamp, *name)
 }
 
 func backupRestore(args []string) {
@@ -285,6 +384,7 @@ func backupRestore(args []string) {
 	stamp := fs.String("backup", "latest", "which backup (see 'mpn backup list'), or latest")
 	files := fs.Bool("files", false, "restore the site files")
 	all := fs.Bool("all", false, "restore everything in the backup (files and all databases)")
+	allowLegacy := fs.Bool("allow-legacy-unsigned", false, "root CLI only: explicitly trust a pre-1.2 local unsigned backup")
 	var dbs hostList
 	fs.Var(&dbs, "database", "restore this database, repeat for several")
 	apply := fs.Bool("apply", false, "restore (Linux, root); otherwise only the plan is printed")
@@ -293,6 +393,12 @@ func backupRestore(args []string) {
 	defer st.Close()
 	s, err := st.GetSite(*name)
 	fail(err)
+	if *apply {
+		requireLinuxRoot()
+		lock, err := lockBackupSite(s.Name)
+		fail(err)
+		defer lock.Close()
+	}
 	if *stamp == "latest" {
 		complete, _ := listStamps(s.Name)
 		if len(complete) == 0 {
@@ -305,12 +411,24 @@ func backupRestore(args []string) {
 	}
 	m, err := readManifest(s.Name, *stamp)
 	fail(err)
+	if m.Site != s.Name || m.Stamp != *stamp {
+		fail(errors.New("backup identity mismatch"))
+	}
 	if *all {
+		if len(m.SQLiteIDs) > 0 {
+			fail(errors.New("backup contains SQLite; restore it to a new ID with mpn sqlite restore, and explicitly select the other files/databases"))
+		}
 		*files, dbs = m.Files, m.DBs
+	}
+	if distro.HostFamily() == distro.Alpine {
+		fail(provision.AlpineValidate(s))
 	}
 	for _, d := range dbs {
 		rec, err := st.GetDatabase(d)
 		fail(err)
+		if (rec.Engine == dbadmin.EnginePostgres) != slices.Contains(m.PGDBs, d) {
+			fail(fmt.Errorf("database %q engine differs from the backup", d))
+		}
 		if rec.Site != s.Name {
 			fail(fmt.Errorf("database %q belongs to site %q, not %q", d, rec.Site, s.Name))
 		}
@@ -333,6 +451,15 @@ func backupRestore(args []string) {
 	if *apply && needPG {
 		requireLinuxRoot()
 		pg.Psql, err = pgPsql()
+		fail(err)
+	}
+	if *apply {
+		key, err := backup.ReadKey(backup.KeyFile)
+		if *allowLegacy && os.IsNotExist(err) {
+			err = nil // explicitly trusted pre-signature archive; never invent a key
+		}
+		fail(err)
+		m, err = backup.VerifyLocal(backup.Dir(s.Name, *stamp), s.Name, *stamp, *files, dbs, key, *allowLegacy)
 		fail(err)
 	}
 	plan, err := backup.RestorePlan(s, m, *files, dbs, client, pg)
@@ -397,6 +524,10 @@ func backupKeep(args []string) {
 		fmt.Println("# dry run: nothing was changed. Add -apply to save it.")
 		return
 	}
+	requireLinuxRoot()
+	lock, err := lockBackupSite(s.Name)
+	fail(err)
+	defer lock.Close()
 	fail(st.SetSetting(backupKeepKey(s.Name), strconv.Itoa(*n)))
 	fail(pruneSite(s.Name, *n))
 	fmt.Printf("site %s keeps the %d newest backup(s)\n", s.Name, *n)
@@ -408,6 +539,21 @@ func pruneSite(siteName string, keep int) error {
 	old := backup.Expired(complete, keep)
 	if len(old) == 0 {
 		return nil
+	}
+	// Do not sacrifice older recovery points for a damaged newer one, or
+	// silently create a replacement signing key when the existing key is lost.
+	key, err := backup.ReadKey(backup.KeyFile)
+	if err != nil {
+		return err
+	}
+	for _, stamp := range complete[len(complete)-keep:] {
+		m, err := readManifest(siteName, stamp)
+		if err != nil {
+			return err
+		}
+		if _, err := backup.VerifyLocal(backup.Dir(siteName, stamp), siteName, stamp, m.Files, m.DBs, key, false); err != nil {
+			return fmt.Errorf("retention skipped: backup %s is not verified: %w", stamp, err)
+		}
 	}
 	p, err := backup.PrunePlan(siteName, old)
 	if err != nil {
@@ -437,7 +583,12 @@ func backupPrune(args []string) {
 			fmt.Printf("site %s: would delete %d backup(s) %s\n", s.Name, len(old), strings.Join(old, ", "))
 			continue
 		}
-		fail(pruneSite(s.Name, *keep))
+		requireLinuxRoot()
+		lock, err := lockBackupSite(s.Name)
+		fail(err)
+		err = pruneSite(s.Name, *keep)
+		lock.Close()
+		fail(err)
 	}
 	if !*apply {
 		fmt.Println("# dry run: nothing was deleted. Add -apply to delete.")

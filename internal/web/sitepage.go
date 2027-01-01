@@ -8,6 +8,7 @@ import (
 	"mpn/internal/apps"
 	"mpn/internal/ctl"
 	"mpn/internal/dbadmin"
+	"mpn/internal/distro"
 	"mpn/internal/site"
 	"mpn/internal/webauth"
 )
@@ -24,6 +25,9 @@ type siteTabGroup struct {
 // siteMenu is the side menu of a site, in groups, most used first. SSH/SFTP is a card of the Overview, not a tab. An entry the
 // site cannot have is left out, and so is a group left empty.
 func siteMenu(r siteRow) []siteTabGroup {
+	if distro.HostFamily() == distro.Alpine {
+		return []siteTabGroup{{"site", []siteTabLink{{"overview", ""}, {"files", "/files"}, {"ssl", "/ssl"}, {"activity", "/activity"}}}, {"data", []siteTabLink{{"databases", "/databases"}, {"backups", "/backups"}}}, {"advanced", []siteTabLink{{"terminal", "/terminal"}}}}
+	}
 	site := []siteTabLink{{"overview", ""}}
 	if r.App == "wordpress" { // the manager comes right after the overview: it is what a WordPress site is mostly used through
 		site = append(site, siteTabLink{"wordpress", "/wordpress"})
@@ -83,6 +87,7 @@ func (s *Server) sitePagesOfOne(mux routeMux) {
 	mux.HandleFunc("POST /sites/{name}/ssl/redirect", s.auth(s.sslRedirect))
 	mux.HandleFunc("POST /sites/{name}/kind", s.auth(s.changeSiteKind))
 	mux.HandleFunc("POST /sites/{name}/settings", s.auth(s.saveSettings))
+	mux.HandleFunc("POST /sites/{name}/extensions", s.auth(s.saveExtensions))
 	mux.HandleFunc("POST /sites/{name}/speed", s.auth(s.saveSpeed))
 	mux.HandleFunc("POST /sites/{name}/webmail", s.auth(s.saveWebmail))
 	// The mail of a website, as in cPanel: the same handlers as the Email page, but only for the website's own names, and back to its tab.
@@ -152,7 +157,7 @@ func (s *Server) siteTab(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 		http.Error(w, msg, status)
 		return
 	}
-	v := view{Page: "site", Site: row, Tab: tab, ServerIP: serverIP(r.Host)}
+	v := view{Page: "site", Site: row, Tab: tab, ServerIP: serverIP(r.Host), AlpineLab: distro.HostFamily() == distro.Alpine}
 	switch tab {
 	case "pm2":
 		if row.Kind != "node" {
@@ -168,8 +173,12 @@ func (s *Server) siteTab(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 		v.Deploy = &deployView{}
 		v.Error = s.listText(T, ctl.Request{Op: "site.deployinfo", Site: row.Name}, v.Deploy)
 	case "overview":
-		v.Kinds = siteKinds
-		if want := r.URL.Query().Get("change_kind"); want != row.Kind && slices.Contains(siteKinds, want) {
+		kinds := siteKinds
+		if v.AlpineLab {
+			kinds = siteKinds
+		}
+		v.Kinds = s.Resource.Kinds(kinds)
+		if want := r.URL.Query().Get("change_kind"); want != row.Kind && slices.Contains(v.Kinds, want) {
 			v.ChangeKind = want
 		}
 		v.Dom = newDomainView(row)
@@ -178,8 +187,10 @@ func (s *Server) siteTab(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 			v.Error = e
 		}
 		s.loadSSH(&v, r, row)
-		v.Apps, v.Locales = appOptions(), apps.Locales
-		v.Caches, _ = s.loadCaches(T, row.Name) // a helper from before the caches shows no card
+		if !s.Resource.Limited() {
+			v.Apps, v.Locales = appOptions(), apps.Locales
+			v.Caches, _ = s.loadCaches(T, row.Name)
+		}
 	case "ssl":
 		v.SSL = s.loadSSLText(T, row, v.ServerIP)
 	case "vhost":
@@ -198,8 +209,19 @@ func (s *Server) siteTab(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 		v.DBBase = dbadmin.BaseName(row.Name)
 		v.PMA = s.pmaOn()
 		v.Adminer = s.adminerOn()
-		v.PostgresOn = s.postgresOn()
+		if !s.Resource.Limited() {
+			v.PostgresOn = s.postgresOn()
+		}
 		v.Error = s.listText(T, ctl.Request{Op: "db.list", Site: row.Name}, &v.DBs)
+		if s.sqliteOn() {
+			v.SQLiteError = s.listText(T, ctl.Request{Op: "db.sqlite.list", Site: row.Name}, &v.SQLiteDBs)
+			v.SQLiteOn = v.SQLiteError == ""
+			if s.isAdmin(ss) {
+				v.SQLiteBrowse = true
+			} else if u, ok := s.delegatedUser(ss.User); ok {
+				v.SQLiteBrowse = u.PMA
+			}
+		}
 	case "backups":
 		v.Error = s.listText(T, ctl.Request{Op: "backup.list", Site: row.Name}, &v.Backups)
 		var k struct{ Keep int }
@@ -209,6 +231,10 @@ func (s *Server) siteTab(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 			v.BackupKeep = 7 // a helper from before the number could be chosen
 		}
 		v.Cloud = s.loadCloudText(T, row.Name)
+		if v.AlpineLab && (v.Cloud.Unavailable || v.Cloud.Error != "") {
+			v.Cloud = nil
+			break
+		}
 		v.BackupLocal = v.BackupKeep
 		var l struct {
 			Cloud bool
@@ -233,6 +259,9 @@ func (s *Server) siteTab(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 // loadSSH fills in what the SSH/SFTP card of the Overview shows.
 func (s *Server) loadSSH(v *view, r *http.Request, row siteRow) {
 	v.SSHHost = hostOnly(r.Host)
+	if distro.HostFamily() == distro.Alpine {
+		v.SSHHost = "127.0.0.1"
+	}
 	v.SSHEnabled = access.Enabled(s.passwdFile(), row.User)
 	v.KeyStatus = "unknown"
 	if v.SSHEnabled && s.LoginCheck != nil {
@@ -249,7 +278,12 @@ func (s *Server) loginResult(r *http.Request, title string, row siteRow, passwor
 	res := s.runText(r, T, title, ctl.Request{Op: "site.access", Site: row.Name, Enable: true, Password: password})
 	res.Back = siteTab(row.Name, "")
 	if res.OK {
-		res.Output += "\n\n" + T("res.access", hostOnly(r.Host), row.User, password)
+		host := hostOnly(r.Host)
+		if distro.HostFamily() == distro.Alpine {
+			host = "127.0.0.1"
+			res.Output += "\n\n" + T("alpine.ssh.local")
+		}
+		res.Output += "\n\n" + T("res.access", host, row.User, password)
 	}
 	return res
 }

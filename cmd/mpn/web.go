@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"mpn/internal/resourceprofile"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ import (
 
 	"mpn/internal/ctl"
 	"mpn/internal/dbadmin"
+	"mpn/internal/distro"
 	"mpn/internal/installer"
 	"mpn/internal/monitor"
 	"mpn/internal/notify"
@@ -41,6 +43,10 @@ var webUserRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 // runWeb starts the web panel, or with "passwd" sets the administrator's password.
 func runWeb(args []string) {
+	if len(args) == 1 && args[0] == "openrc" {
+		fail(webOpenRC())
+		return
+	}
 	if len(args) > 0 && args[0] == "login-test" {
 		webLoginTest(args[1:])
 		return
@@ -156,8 +162,9 @@ func webServe(args []string) {
 	updates := &web.UpdateChecker{File: filepath.Join(filepath.Dir(*account), "update-check.json")}
 	updates.Load()
 	srv := &web.Server{
-		Mon:     collector,
-		Account: func() (webauth.Account, error) { return webauth.LoadAccount(*account) },
+		Resource: resourceprofile.Detect(),
+		Mon:      collector,
+		Account:  func() (webauth.Account, error) { return webauth.LoadAccount(*account) },
 		// The account file is in the one folder the panel may write to and belongs to the panel's own account, so a new password or
 		// the secret of the two-step sign-in is saved by the panel itself.
 		SaveAccount:   func(a webauth.Account) error { return webauth.SaveAccount(*account, a, -1, -1) },
@@ -267,6 +274,7 @@ func webPasswd(args []string) {
 	fail(os.Chmod(dir, 0o750))
 	acct := webauth.Account{User: *name, Hash: hash}
 	if old, err := webauth.LoadAccount(*account); err == nil && old.User == *name {
+		acct.ProtectedActions = old.ProtectedActions
 		acct.TOTP, acct.TOTPStep = old.TOTP, old.TOTPStep // a new password does not switch the second step off: "mpn web 2fa-off" does
 	}
 	fail(webauth.SaveAccount(*account, acct, uid, gid))
@@ -276,7 +284,16 @@ func webPasswd(args []string) {
 	if err := os.Remove(sessFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fail(err)
 	}
-	restarted := exec.Command("systemctl", "try-restart", "mpn-web.service").Run() == nil
+	restartHint := "systemctl restart mpn-web"
+	restarted := false
+	if distro.HostFamily() == distro.Alpine {
+		restartHint = "rc-service mpn-web restart"
+		if exec.Command("rc-service", "mpn-web", "status").Run() == nil {
+			restarted = exec.Command("rc-service", "mpn-web", "restart").Run() == nil
+		}
+	} else {
+		restarted = exec.Command("systemctl", "try-restart", "mpn-web.service").Run() == nil
+	}
 	if *stdin {
 		fmt.Printf("password of %q set\n", *name)
 	} else {
@@ -285,7 +302,7 @@ func webPasswd(args []string) {
 	if restarted {
 		fmt.Println("Every browser that was signed in has been signed out.")
 	} else {
-		fmt.Println("Restart the panel to sign out every browser: systemctl restart mpn-web")
+		fmt.Println("Restart the panel to sign out every browser:", restartHint)
 	}
 }
 
@@ -316,6 +333,7 @@ func webTwoFAOff(args []string) {
 		fail(errors.New("the web account must not be root"))
 	}
 	acct.TOTP, acct.TOTPStep = "", 0
+	acct.ProtectedActions = nil
 	fail(webauth.SaveAccount(*account, acct, uid, gid))
 	fmt.Printf("the two-step sign-in of %q is off; sign in with the password, then turn it on again in Settings if you want it\n", acct.User)
 }

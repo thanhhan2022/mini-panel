@@ -6,6 +6,23 @@ Isinalin mula sa [CHANGELOG.md](../CHANGELOG.md) (Ingles). Iba pang wika: [Engli
 
 ## [Unreleased]
 
+## [1.5.0] - 2027-01-01
+
+- Minimum 256 MiB RAM; 512 MiB ang inirerekomenda. Sa 256 MiB: static, reverse proxy, PHP at SQLite CLI; nakatago ang pamamahala ng database, mabibigat na serbisyo at background app. Hindi opisyal na suportado ang 128 MiB.
+- Gumagamit ang Alpine Linux 3.25 (amd64/arm64) ng OpenRC at native musl packages. Nakapirmi ang HTTPS panel sa 2610; public ang website (80/443) bilang default at hiwalay ang SSH/SFTP. Walang MySQL sa Alpine; available ang MariaDB, PostgreSQL at Valkey (Redis protocol) sa full profile.
+- Inayos ang RAM detection sa systemd: hindi na maling itinatago ng limitasyon ng bawat proseso ang mga feature.
+- Nginx 1.30.9 sa lahat ng pamilya. PageSpeed sa Debian/Ubuntu, EL at Alpine amd64/arm64 na may full memory profile (nominal na 512 MiB pataas); available ang ModSecurity na may OWASP CRS sa tatlong pamilya at awtomatikong ini-install kapag pinagana sa full profile ng Alpine. Panatilihing enforcing ang SELinux.
+- PHP 5.6, 7.0–7.4, 8.0–8.5 at Node.js 18/20/22/24/26; mga lumang bersyon para lamang sa compatibility. Website Overview → PHP Extensions: switch kada site; inihahanda ang ionCube kapag compatible at off hanggang i-enable. Hindi maaaring i-toggle ang built-in o unavailable modules.
+- Opsyonal ang SQLite, walang daemon. I-install sa Services; sa full profile, Website → Databases ay lumilikha, nagtatanggal at namamahala ng private files sa labas ng web root. Edit rows/tables, import/export JSON, CSV at literal SQL INSERT (100 row / 64 KiB bawat import, paginated export). Walang arbitrary SQL o full dump; signed backup para sa buong recovery.
+- Account settings: TOTP sa login lamang o piling sensitibong aksyon, mababago sa kalaunan. Hindi muling nalalapat ang delegated role sa recreated site. Raw nginx config para lamang sa global admin. Limitado at nag-e-expire ang DB browser ticket.
+- May consistent WAL-aware SQLite snapshot ang backup; hindi ino-overwrite ang umiiral na ID sa restore. Sa Alpine, hiwalay na OpenRC service ang DNS Agent; kailangan ng TCP at UDP 53 ang authoritative DNS.
+
+- Alpine 3.25: patakbuhin ang `apk add curl` kung wala ang curl. Public ang mga website sa IPv4 at IPv6 (80/443) bilang default; payagan ang mga port sa firewall ng provider. Fixed ang panel port 2610. Mag-backup bago mag-update; hindi buong data rollback ang binary rollback. Sinusuportahan ng Alpine ang pag-uninstall ng Mini Panel mula sa Update page o `mpn uninstall`, na may opsyong mag-backup muna ng mga website. I-export nang hiwalay ang email at DNS bago mag-uninstall.
+- Ang systemd background services, raw vHost at mga gabay sa systemd logs ay para sa Debian/Ubuntu at EL, hindi Alpine. Gamitin ang available website logs sa Alpine. Global administrator lang ang maaaring mag-edit ng raw vHost.
+- Sa full memory profile ng Alpine (nominal na 512 MiB o higit pa), suportado ang WordPress manager at one-click PHP apps sa Nginx o Apache hybrid gamit ang native o source-built PHP ayon sa minimum (WordPress ≥7.4; Laravel/Yii ≥8.2; CodeIgniter/CakePHP ≥8.2; phpBB ≥7.2). Gumagamit ang PHP 8.1/8.2 ng verified intl module kung kailangan. Inirerekomenda ang 1 GiB para sa Composer. Pang-compatibility lamang ang lumang PHP; hindi nilalaktawan ang dependency security checks. Hiwalay ang SSH/SFTP kada website.
+
+[ionCube](https://github.com/marixdev/mini-panel/blob/main/docs/ioncube-compatibility.md)
+
 ## [1.4.1] - 2026-12-27
 
 - Awtomatikong pag-install ng BIND9 at pangunahing lokal na DNS sa AlmaLinux, Rocky Linux, CentOS Stream at RHEL. Gumagamit ang service ng native RPM package at SELinux label nang hindi binabago ang kasalukuyang configuration sa Debian at Ubuntu.

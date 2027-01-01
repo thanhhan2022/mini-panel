@@ -12,6 +12,8 @@ import (
 	"mpn/internal/apps"
 	"mpn/internal/ctl"
 	"mpn/internal/dbadmin"
+	"mpn/internal/distro"
+	"mpn/internal/provision"
 	"mpn/internal/site"
 	"mpn/internal/webauth"
 )
@@ -19,6 +21,7 @@ import (
 // siteRow is one line of `mpn site list -json`.
 type siteRow struct {
 	Name, Kind, User string
+	Generation       string `json:"generation"`
 	Hostnames        []string
 	Detail           string
 	TLS              bool
@@ -110,6 +113,9 @@ func (s *Server) ask(req ctl.Request) (ctl.Response, error) {
 }
 
 func (s *Server) askText(T translator, req ctl.Request) (ctl.Response, error) {
+	if !ctl.ResourceAllowed(s.Resource, req) {
+		return ctl.Response{}, errors.New("operation unavailable on this memory profile")
+	}
 	if s.Call == nil {
 		return ctl.Response{}, errors.New(T("err.nohelper"))
 	}
@@ -139,11 +145,25 @@ func (s *Server) run(title string, reqs ...ctl.Request) *result {
 func (s *Server) runText(r *http.Request, T translator, title string, reqs ...ctl.Request) *result {
 	res := &result{Title: title, OK: true}
 	var out []string
+	admin := false
+	if r == nil {
+		admin = true // internal callers, no browser response
+	} else if c, err := r.Cookie(s.cookieName()); err == nil {
+		if ss, ok := s.Sessions.Get(c.Value); ok {
+			admin = s.isAdmin(ss)
+		}
+	}
 	for _, rq := range reqs {
 		if r != nil {
 			rq.Actor = s.clientAddr(r)
 		}
 		resp, err := s.askText(T, rq)
+		if !admin && (err != nil || !resp.OK) {
+			// Root command diagnostics may contain privileged file text, even
+			// on failure. Keep them out of delegated result pages.
+			res.OK, res.Error = false, http.StatusText(http.StatusInternalServerError)
+			break
+		}
 		if t := strings.TrimRight(resp.Output, "\n"); t != "" {
 			out = append(out, t)
 		}
@@ -242,14 +262,23 @@ func (s *Server) installedNode() []string {
 func (s *Server) newSitePage(w http.ResponseWriter, r *http.Request, ss webauth.Session) {
 	T := translatorForWriter(w)
 	v := view{Page: "sitenew", Kinds: siteKinds, Reserved: reservedList(), PHPVersions: s.installedPHP(), NodeVersions: s.installedNode(), Apps: appOptions(), Locales: apps.Locales}
+	if distro.HostFamily() == distro.Alpine {
+		v.AlpineLab = true
+		v.AlpinePublic = provision.AlpinePublicEnabled()
+		v.Kinds = siteKinds
+	}
+	v.Kinds = s.Resource.Kinds(v.Kinds)
+	if s.Resource.Limited() {
+		v.Apps = nil
+	}
 	if k := r.URL.Query().Get("kind"); k != "" {
-		if !slices.Contains(siteKinds, k) {
+		if !slices.Contains(v.Kinds, k) {
 			http.Error(w, T("err.kind"), http.StatusBadRequest)
 			return
 		}
 		v.Kind = k
 	}
-	if v.Kind != "" {
+	if v.Kind != "" && !v.AlpineLab {
 		// Filled in by the server, so the form has a password even if the script does not run.
 		v.Password, _ = dbadmin.NewPassword()
 	}
@@ -277,6 +306,10 @@ func siteNameFrom(host string) string {
 // from the domain unless the form changed it, and the password is random unless one was typed. The account and the
 // password are shown once, on the result page, because this is the only time they are known.
 func (s *Server) addSite(w http.ResponseWriter, r *http.Request, ss webauth.Session) {
+	if !s.Resource.Kind(r.PostFormValue("kind")) || (s.Resource.Limited() && r.PostFormValue("app") != "") {
+		http.NotFound(w, r)
+		return
+	}
 	T := translatorForWriter(w)
 	nothing := func(msg string) { s.refuseTo(w, ss, "/sites/new", T("err.nothing"), msg) }
 	hosts := splitHosts(strings.ToLower(r.PostFormValue("hosts")))
@@ -304,6 +337,13 @@ func (s *Server) addSite(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 	if s.accountExists(user) {
 		nothing(T("err.userexists", user))
 		return
+	}
+	if distro.HostFamily() == distro.Alpine {
+		kind := r.PostFormValue("kind")
+		if (!slices.Contains(siteKinds, kind) || (kind == "php" && !distro.AlpinePHP(r.PostFormValue("php")))) || (r.PostFormValue("app") != "" && (kind != "php" || !distro.AlpinePHP(r.PostFormValue("php")))) {
+			nothing(T("alpine.website.unsupported"))
+			return
+		}
 	}
 	// A runtime that is not installed would only fail at the last step with a message about a missing program.
 	switch r.PostFormValue("kind") {
@@ -344,6 +384,24 @@ func (s *Server) addSite(w http.ResponseWriter, r *http.Request, ss webauth.Sess
 				return
 			}
 		}
+	}
+	if distro.HostFamily() == distro.Alpine {
+		res := s.runText(r, T, T("act.site.create", name),
+			ctl.Request{Op: "site.add", Site: name, User: user, Kind: r.PostFormValue("kind"), Hosts: hosts, PHP: r.PostFormValue("php"), Node: r.PostFormValue("node"), Python: r.PostFormValue("python"), Entry: strings.TrimSpace(r.PostFormValue("entry")), Upstream: strings.TrimSpace(r.PostFormValue("upstream"))},
+			ctl.Request{Op: "site.apply", Site: name})
+		res.Back = "/sites/new"
+		if res.OK {
+			res.Back = siteTab(name, "")
+			if app.App != "" {
+				ar := s.runText(r, T, T("act.app.install", appLabel(app.App), name), app.request(name))
+				res.Output += "\n\n" + ar.Output
+				if !ar.OK {
+					res.OK, res.Error = false, T("app.err.after", ar.Error)
+				}
+			}
+		}
+		s.finish(w, r, res)
+		return
 	}
 	password := r.PostFormValue("password")
 	if password == "" {

@@ -6,6 +6,7 @@ import (
 
 	"mpn/internal/apps"
 	"mpn/internal/ctl"
+	"mpn/internal/distro"
 	"mpn/internal/site"
 	"mpn/internal/webauth"
 )
@@ -56,6 +57,8 @@ func (f appForm) checkText(T translator, phpVersion string) string {
 	switch {
 	case !ok:
 		return T("app.err.unknown")
+	case distro.HostFamily() == distro.Alpine && !distro.AlpinePHP(phpVersion):
+		return T("app.err.php", rec.Label, rec.MinPHP, phpVersion)
 	case !apps.PHPAtLeast(phpVersion, rec.MinPHP):
 		return T("app.err.php", rec.Label, rec.MinPHP, phpVersion)
 	case rec.ID != apps.WordPressID:

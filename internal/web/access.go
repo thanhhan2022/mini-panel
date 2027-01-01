@@ -59,17 +59,18 @@ var accessRules = map[string]rule{
 
 	// The Settings page and its actions act on the administrator's account. Delegated users cannot reach them until
 	// their own settings are built.
-	"GET /settings":               anyUser, // the administrator's account, or a delegated user's own password and 2FA
-	"GET /settings/2fa":           anyUser,
-	"POST /settings/password":     anyUser,
-	"POST /settings/2fa/enable":   anyUser,
-	"POST /settings/2fa/disable":  anyUser,
-	"POST /settings/sessions/end": anyUser,
+	"GET /settings":                 anyUser, // the administrator's account, or a delegated user's own password and 2FA
+	"GET /settings/2fa":             anyUser,
+	"POST /settings/password":       anyUser,
+	"POST /settings/2fa/enable":     anyUser,
+	"POST /settings/2fa/disable":    anyUser,
+	"POST /settings/2fa/protection": anyUser,
+	"POST /settings/sessions/end":   anyUser,
 
 	// Website pages (view).
 	"GET /sites/{name}":                onPath(webauth.RoleView),
 	"GET /sites/{name}/ssl":            onPath(webauth.RoleView),
-	"GET /sites/{name}/vhost":          onPath(webauth.RoleView),
+	"GET /sites/{name}/vhost":          adminOnly,
 	"GET /sites/{name}/databases":      onPath(webauth.RoleView),
 	"GET /sites/{name}/backups":        onPath(webauth.RoleView),
 	"GET /sites/{name}/cron":           onPath(webauth.RoleView),
@@ -114,6 +115,7 @@ var accessRules = map[string]rule{
 	"POST /sites/{name}/app/install":             onPath(webauth.RoleManage),
 	"POST /sites/{name}/kind":                    adminOnly,
 	"POST /sites/{name}/settings":                onPath(webauth.RoleManage),
+	"POST /sites/{name}/extensions":              onPath(webauth.RoleManage),
 	"POST /sites/{name}/speed":                   onPath(webauth.RoleManage),
 	"POST /sites/{name}/webmail":                 onPath(webauth.RoleManage),
 	"POST /sites/{name}/cache":                   onPath(webauth.RoleManage),
@@ -157,36 +159,50 @@ var accessRules = map[string]rule{
 	"GET /sites/{name}/terminal/history": adminOnly,
 
 	// Full: terminal, SSH/SFTP, SSL, domain, vhost.
-	"GET /sites/{name}/terminal":           onPath(webauth.RoleFull),
-	"GET /sites/{name}/terminal/ws":        onPath(webauth.RoleFull),
-	"GET /sites/{name}/terminal/snippets":  onPath(webauth.RoleFull),
-	"POST /sites/{name}/terminal/snippets": onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssh/enable":        onPath(webauth.RoleFull),
-	"GET /sites/{name}/ssh/reset":          onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssh/reset":         onPath(webauth.RoleFull),
-	"GET /sites/{name}/ssh/disable":        onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssh/disable":       onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssh/panelkey":      onPath(webauth.RoleFull),
-	"POST /sites/{name}/vhost":             onPath(webauth.RoleFull),
-	"POST /sites/{name}/vhost/reset":       onPath(webauth.RoleFull),
-	"POST /sites/{name}/domain":            onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssl/letsencrypt":   onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssl/cloudflare":    onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssl/custom":        onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssl/csr":           onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssl/off":           onPath(webauth.RoleFull),
-	"POST /sites/{name}/ssl/redirect":      onPath(webauth.RoleFull),
+	"GET /sites/{name}/terminal":            onPath(webauth.RoleFull),
+	"POST /sites/{name}/terminal/authorize": onPath(webauth.RoleFull),
+	"GET /sites/{name}/terminal/ws":         onPath(webauth.RoleFull),
+	"GET /sites/{name}/terminal/snippets":   onPath(webauth.RoleFull),
+	"POST /sites/{name}/terminal/snippets":  onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssh/enable":         onPath(webauth.RoleFull),
+	"GET /sites/{name}/ssh/reset":           onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssh/reset":          onPath(webauth.RoleFull),
+	"GET /sites/{name}/ssh/disable":         onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssh/disable":        onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssh/panelkey":       onPath(webauth.RoleFull),
+	"POST /sites/{name}/vhost":              adminOnly,
+	"POST /sites/{name}/vhost/reset":        adminOnly,
+	"POST /sites/{name}/domain":             onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssl/letsencrypt":    onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssl/cloudflare":     onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssl/custom":         onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssl/csr":            onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssl/off":            onPath(webauth.RoleFull),
+	"POST /sites/{name}/ssl/redirect":       onPath(webauth.RoleFull),
 
 	// Databases: the database name must belong to the website that is checked (dbadmin.OwnedBy).
-	"POST /databases/add":     onPost(webauth.RoleManage, "site"),
-	"GET /databases/passwd":   onDB(webauth.RoleManage, "query"),
-	"POST /databases/passwd":  onDB(webauth.RoleManage, "post"),
-	"GET /databases/remove":   onDB(webauth.RoleManage, "query"),
-	"POST /databases/remove":  onDB(webauth.RoleManage, "post"),
-	"GET /databases/remote":   onDB(webauth.RoleFull, "query"),
-	"POST /databases/remote":  onDB(webauth.RoleFull, "post"),
-	"POST /databases/pma":     pmaRule, // the administrator, or a delegated user with the browser flag and manage on the owning website
-	"POST /databases/adminer": pmaRule, // the same for Adminer
+	"GET /databases/sqlite/manage":       {min: webauth.RoleManage, src: "query", field: "site", needPMA: true},
+	"GET /databases/sqlite/session":      {min: webauth.RoleManage, src: "query", field: "site", needPMA: true},
+	"POST /databases/sqlite/api":         {min: webauth.RoleManage, src: "post", field: "site", needPMA: true},
+	"POST /databases/sqlite/update-row":  {min: webauth.RoleManage, src: "post", field: "site", needPMA: true},
+	"POST /databases/sqlite/schema":      {min: webauth.RoleManage, src: "post", field: "site", needPMA: true},
+	"POST /databases/sqlite/drop-schema": {min: webauth.RoleManage, src: "post", field: "site", needPMA: true},
+	"POST /databases/sqlite/insert-rows": {min: webauth.RoleManage, src: "post", field: "site", needPMA: true},
+	"POST /databases/sqlite/delete-rows": {min: webauth.RoleManage, src: "post", field: "site", needPMA: true},
+	"GET /databases/sqlite":              {min: webauth.RoleManage, src: "query", field: "site", needPMA: true},
+	"GET /databases/sqlite/edit":         {min: webauth.RoleManage, src: "query", field: "site", needPMA: true},
+	"POST /databases/sqlite/edit":        {min: webauth.RoleManage, src: "post", field: "site", needPMA: true},
+	"GET /databases/sqlite/remove":       onQuery(webauth.RoleManage, "site"),
+	"POST /databases/sqlite/remove":      onPost(webauth.RoleManage, "site"),
+	"POST /databases/add":                onPost(webauth.RoleManage, "site"),
+	"GET /databases/passwd":              onDB(webauth.RoleManage, "query"),
+	"POST /databases/passwd":             onDB(webauth.RoleManage, "post"),
+	"GET /databases/remove":              onDB(webauth.RoleManage, "query"),
+	"POST /databases/remove":             onDB(webauth.RoleManage, "post"),
+	"GET /databases/remote":              onDB(webauth.RoleFull, "query"),
+	"POST /databases/remote":             onDB(webauth.RoleFull, "post"),
+	"POST /databases/pma":                pmaRule, // the administrator, or a delegated user with the browser flag and manage on the owning website
+	"POST /databases/adminer":            pmaRule, // the same for Adminer
 
 	// Backups: create and keep are manage, restore is full, prune is server-wide.
 	"POST /backups/create":  onPost(webauth.RoleManage, "site"),
@@ -379,7 +395,18 @@ func (s *Server) delegatedUser(name string) (webauth.User, bool) {
 	}
 	for _, u := range users {
 		if u.Name == name {
-			return u, !u.Disabled
+			// Name-only roles cannot prove which incarnation of a site they
+			// were granted on. Never silently bind those legacy grants.
+			if u.Disabled || len(u.Sites) == 0 {
+				return u, !u.Disabled
+			}
+			live, err := s.liveSiteGenerations()
+			if err != nil {
+				u.Sites = nil
+			} else {
+				u.Sites = boundRoles(u, live)
+			}
+			return u, true
 		}
 	}
 	return webauth.User{}, false
@@ -445,8 +472,20 @@ func (s *Server) siteLive(name string) bool {
 
 var errNoHelper = errors.New("the root helper did not answer")
 
-// liveSites lists the website names the root helper knows now.
-func (s *Server) liveSites() ([]string, error) {
+// boundRoles returns only grants for the exact current site generation.
+// Missing identities, stale roles and older helpers fail closed.
+func boundRoles(u webauth.User, live map[string]string) map[string]webauth.Role {
+	roles := make(map[string]webauth.Role)
+	for name, role := range u.Sites {
+		id := live[name]
+		if id != "" && u.SiteGenerations[name] == id {
+			roles[name] = role
+		}
+	}
+	return roles
+}
+
+func (s *Server) liveSiteGenerations() (map[string]string, error) {
 	if s.Call == nil {
 		return nil, errNoHelper
 	}
@@ -455,14 +494,28 @@ func (s *Server) liveSites() ([]string, error) {
 		return nil, errNoHelper
 	}
 	var rows []struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		Generation string `json:"generation"`
 	}
 	if err := json.Unmarshal([]byte(resp.Output), &rows); err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(rows))
+	live := make(map[string]string, len(rows))
 	for _, row := range rows {
-		names = append(names, row.Name)
+		live[row.Name] = row.Generation
+	}
+	return live, nil
+}
+
+// liveSites lists the website names the root helper knows now.
+func (s *Server) liveSites() ([]string, error) {
+	live, err := s.liveSiteGenerations()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(live))
+	for name := range live {
+		names = append(names, name)
 	}
 	return names, nil
 }

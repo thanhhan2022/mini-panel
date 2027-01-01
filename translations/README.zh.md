@@ -3,7 +3,7 @@
 <h1 align="center">Mini Panel</h1>
 
 <p align="center">
-面向小型 VPS 的轻量主机控制面板，使用 Go 编写。只有一个可执行文件，在 1 vCPU / 1 GB 内存的机器上运行良好。<br>
+面向小型 VPS 的轻量主机控制面板，使用 Go 编写。只有一个可执行文件，在 1 vCPU / 256 MiB 内存的机器上运行良好。<br>
 <a href="https://mpanel.biz">mpanel.biz</a> · <a href="https://mpanel.biz/install/">安装</a> · <a href="https://github.com/marixdev/mini-panel/releases">发布版本</a> · <a href="https://demo.mpanel.biz">演示</a> · <a href="https://t.me/minipanelbiz">Telegram</a>
 </p>
 
@@ -19,13 +19,34 @@
 curl -fsSL https://mpanel.biz/install.sh | sh
 ```
 
-安装程序会检查操作系统，从 GitHub 最新发布版本下载 `mpn`，并与 `SHA256SUMS` 比对 SHA-256。随后安装 nginx 1.30.7 及 PageSpeed 模块，并在 2610 端口安装使用自签名证书的面板。只有在“安全”标签页中开启 Web 应用防火墙时才会安装 ModSecurity 模块。安装程序**不会**安装 PHP、Node.js 或数据库，这些可以稍后在面板的“服务”页面中选择。
+安装程序验证 SHA256SUMS 的 minisign 签名和程序校验和。PHP、Node.js 和数据库均为可选。
+
+所有系统系列统一 Nginx 1.30.9。Debian/Ubuntu、EL 和完整内存配置的 Alpine amd64/arm64（标称 512 MiB 及以上）提供 PageSpeed；ModSecurity 可选。保持 SELinux enforcing。
 
 安装完成后，打开输出的设置链接（`https://<IP>:2610/setup?t=…`）创建管理员账户。该链接带有一次性密钥，在账户创建之前有效；`mpn web setup-link` 可再次输出它。
 
 可选项：`MPN_VERSION=1.0.2` 安装指定版本，`MPN_PANEL_PORT=2610` 修改面板端口。
 
 **操作系统：** Ubuntu 22.04、24.04、26.04，Debian 12、13，以及 AlmaLinux、Rocky Linux、CentOS Stream 9、10，x86_64 或 arm64（aarch64）架构。在 RHEL 系列上 SELinux 保持开启，firewalld 会被关闭（面板用 nftables 管理防火墙）。
+
+
+## 1.5.0 支持范围和限制
+
+- 最低 RAM 256 MiB，建议 512 MiB。256 MiB 配置提供静态站、反向代理、PHP 和 SQLite CLI；隐藏数据库管理、重型服务及后台应用。128 MiB 不在正式支持范围。
+- Alpine Linux 3.25（amd64/arm64）使用 OpenRC 和原生 musl 软件包。面板 HTTPS 固定 2610；网站默认公开（80/443），SSH/SFTP 独立。Alpine 不提供 MySQL；完整配置可用 MariaDB、PostgreSQL 和 Valkey（Redis 协议）。
+- 修复 systemd 内存检测：面板进程的内存限制不再导致功能被错误隐藏。
+- 所有系统系列统一 Nginx 1.30.9。Debian/Ubuntu、EL 和完整内存配置的 Alpine amd64/arm64（标称 512 MiB 及以上）提供 PageSpeed；ModSecurity 可选。保持 SELinux enforcing。
+- PHP 5.6、7.0–7.4、8.0–8.5 和 Node.js 18/20/22/24/26；旧版本仅用于兼容。网站概述 → PHP 扩展支持按网站切换；兼容时预备 ionCube，启用前默认不加载。内置或不可用模块不能切换。
+- SQLite 可选，无守护进程。在服务中安装；完整配置下，网站 → 数据库可创建、删除和管理 Web 根目录之外的私有文件。编辑行/表，导入/导出 JSON、CSV 及字面值 SQL INSERT（每次导入 100 行 / 64 KiB，分页导出）。不执行任意 SQL 或还原完整 dump；完整恢复请使用签名备份。
+- 账户设置可选择仅登录 TOTP 或保护指定敏感操作，之后可修改。网站删除重建后不继承委派权限。原始 nginx 配置仅全局管理员可用。数据库浏览器票据有范围和有效期。
+- 备份包含 WAL 一致的 SQLite 快照；恢复不覆盖现有 ID。Alpine 的 DNS Agent 独立运行于 OpenRC；权威 DNS 需要 TCP/UDP 53。
+
+- Alpine 3.25：若没有 curl，请运行 `apk add curl`。网站默认通过 IPv4 和 IPv6 公开（80/443）；请在服务商防火墙中放行这些端口。面板固定使用 2610 端口。升级前请备份；回滚二进制文件不等于恢复全部数据。Alpine 支持通过更新页面或 `mpn uninstall` 卸载 Mini Panel，可先备份网站。卸载前请单独导出邮件和 DNS 数据。
+- systemd 后台服务、原始 vHost 配置和 systemd 日志说明适用于 Debian/Ubuntu 和 EL，不适用于 Alpine。在 Alpine 上使用可用的网站日志。仅全局管理员可编辑原始 vHost。
+- Alpine 完整内存配置（标称 512 MiB 或以上）支持在 Nginx 或 Apache 混合模式下使用原生或源码构建的 PHP 运行 WordPress 管理器及一键 PHP 应用，须满足各应用最低要求（WordPress ≥7.4; Laravel/Yii ≥8.2; CodeIgniter/CakePHP ≥8.2; phpBB ≥7.2）。PHP 8.1/8.2 必要时安装经过验证的 intl 模块。Composer 应用建议 1 GiB。旧版 PHP 仅用于兼容，不跳过依赖安全检查。SSH/SFTP 按网站单独启用。
+
+[ionCube](https://github.com/marixdev/mini-panel/blob/main/docs/ioncube-compatibility.md)
+
 
 ## 功能
 
@@ -49,7 +70,7 @@ curl -fsSL https://mpanel.biz/install.sh | sh
 - `mpn root` 是以 root 运行的辅助进程，监听 Unix 套接字，只接受固定的操作列表。每个值在成为命令行参数之前都会再次检查，不经过 shell。
 - 密码、私钥和证书通过标准输入传递，不会出现在参数、日志或数据库中。
 - 对机器的每项更改都是一个分步骤的计划，默认只预览，加上 `-apply` 才真正执行。如果 `nginx -t` 或某一步失败，会恢复原有文件。
-- nginx 在所有操作系统上固定为 1.30.7（来自 nginx.org，用 `apt-mark hold` 或 `dnf versionlock` 锁定），因此 `apt upgrade` 或 `dnf upgrade` 不会破坏为该版本构建的模块（[mpn-packages](https://github.com/marixdev/mpn-packages)）。所有下载的文件都会与源代码中写明的 SHA-256 比对，Node.js 发布版本还必须带有 Node.js 发布者的有效签名。
+- nginx 在所有操作系统上固定为 1.30.9（来自 nginx.org，用 `apt-mark hold` 或 `dnf versionlock` 锁定），因此 `apt upgrade` 或 `dnf upgrade` 不会破坏为该版本构建的模块（[mpn-packages](https://github.com/marixdev/mpn-packages)）。所有下载的文件都会与源代码中写明的 SHA-256 比对，Node.js 发布版本还必须带有 Node.js 发布者的有效签名。
 - 面板数据保存在 SQLite 中：`/var/lib/mpn/mpn.db`，权限 0600。
 
 ## 配套仓库
@@ -59,7 +80,7 @@ curl -fsSL https://mpanel.biz/install.sh | sh
 | 仓库 | 面板用途 | 固定位置 |
 |---|---|---|
 | [marixdev/mpn-mail](https://github.com/marixdev/mpn-mail) | `/webmail/` 网页邮件（lilmail 的定制版） | `internal/mail/webmail.go` |
-| [marixdev/mpn-packages](https://github.com/marixdev/mpn-packages) | 为 nginx 1.30.7 构建的 PageSpeed 和 ModSecurity 模块；适用于 AlmaLinux、Rocky Linux、CentOS Stream 的 PHP 5.6、7.0 至 7.3 与 OWASP CRS | `internal/installer/nginx.go`、`internal/installer/el.go` |
+| [marixdev/mpn-packages](https://github.com/marixdev/mpn-packages) | 为 nginx 1.30.9 构建的 PageSpeed 和 ModSecurity 模块；适用于 AlmaLinux、Rocky Linux、CentOS Stream 的 PHP 5.6、7.0 至 7.3 与 OWASP CRS | `internal/installer/nginx.go`、`internal/installer/el.go` |
 
 ## 命令行
 

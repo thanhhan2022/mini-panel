@@ -45,11 +45,12 @@ func VenvDir(user string) string { return "/home/" + user + "/venv" }
 var PHPVersions = []string{"5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"}
 
 // NodeVersions are the Node.js major versions offered. Older ones are past end of life; the UI should warn.
-var NodeVersions = []string{"18", "20", "22", "24"}
+var NodeVersions = []string{"18", "20", "22", "24", "26"}
 
 var entryRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]*$`)
 
 type Site struct {
+	Generation  string `json:"-"` // immutable database identity for delegated access, never imported from a backup
 	Name        string
 	Kind        Kind
 	User        string   // system account that owns the files and runs the app
@@ -64,8 +65,9 @@ type Site struct {
 	Upstream    string   // proxy only, an http or https URL
 	TLS         bool     // HTTPS is on; set once a certificate is installed
 	// Settings a person may change later (see settings.go).
-	PHPIni map[string]string // php only: the settings that differ from the defaults; validated against a fixed list
-	MemMB  int               // memory the app may use in MB; 0 is the default
+	PHPExtensions map[string]bool   // optional startup module overrides; empty inherits the distribution
+	PHPIni        map[string]string // php only: the settings that differ from the defaults; validated against a fixed list
+	MemMB         int               // memory the app may use in MB; 0 is the default
 	// The domain choices (see domain.go).
 	WWW       string // WWWOff, WWWBare or WWWWith
 	AllowHTTP bool   // with SSL on, still serve over plain HTTP instead of sending visitors to SSL
@@ -92,13 +94,34 @@ var Apps = []string{"wordpress", "laravel", "codeigniter", "cakephp", "yii", "ph
 // ValidApp reports whether id names an application of Apps.
 func ValidApp(id string) bool { return slices.Contains(Apps, id) }
 
+// AppDocumentRoot is the public directory of a managed PHP application.
+func AppDocumentRoot(id string) string {
+	switch id {
+	case "laravel", "codeigniter":
+		return "public"
+	case "cakephp":
+		return "webroot"
+	case "yii":
+		return "web"
+	default:
+		return ""
+	}
+}
+
+// AppPHPCompatible enforces the installer minimum when changing a managed
+// site runtime, without importing the application installer into site.
+func AppPHPCompatible(id, version string) bool {
+	min := map[string]string{"wordpress": "7.4", "laravel": "8.2", "codeigniter": "8.2", "cakephp": "8.2", "yii": "8.2", "phpbb": "7.2"}[id]
+	return min != "" && version >= min
+}
+
 // reservedUsers are accounts that exist on a stock Debian or Ubuntu server or that the software installed by mpn runs
 // as. A site's account must be created for it, never one of these. Any other existing account is refused when the site
 // is applied, because it does not carry the mark mpn puts on the accounts it creates.
 var reservedUsers = map[string]bool{
 	"root": true, "daemon": true, "bin": true, "sys": true, "sync": true, "games": true, "man": true, "lp": true,
 	"mail": true, "news": true, "uucp": true, "proxy": true, "www-data": true, "backup": true, "list": true,
-	"irc": true, "nobody": true, "nginx": true, "mysql": true, "mariadb": true, "redis": true, "memcache": true,
+	"irc": true, "nobody": true, "nginx": true, "mysql": true, "mariadb": true, "redis": true, "valkey": true, "memcached": true, "memcache": true,
 	"postfix": true, "sshd": true, "ubuntu": true, "debian": true, "admin": true, "administrator": true,
 }
 
@@ -155,6 +178,14 @@ func (s Site) Validate() error {
 	}
 	if s.Apache() && s.CustomVhost != "" {
 		add("Apache hybrid requires the generated nginx vhost; reset the custom vhost first")
+	}
+	if len(s.PHPExtensions) != 0 {
+		if s.Kind != PHP || s.Apache() || s.CustomVhost != "" || s.App != "" {
+			add("PHP extension profiles require an ordinary nginx PHP website")
+		}
+		if err := ValidatePHPExtensions(s.PHPExtensions); err != nil {
+			add("PHP extensions: %v", err)
+		}
 	}
 	switch s.Kind {
 	case Static:

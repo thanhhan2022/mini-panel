@@ -16,7 +16,9 @@ import (
 	"mpn/internal/apache"
 	"mpn/internal/backup"
 	"mpn/internal/distro"
+	"mpn/internal/phpmodules"
 	"mpn/internal/provision"
+	"mpn/internal/resourceprofile"
 	"mpn/internal/site"
 	"mpn/internal/tune"
 	"mpn/internal/unit"
@@ -43,7 +45,9 @@ type siteInfo struct {
 	PHPBackend    string            `json:"php_backend"`
 	PHPVersion    string            `json:"php_version,omitempty"`
 	PHPValues     map[string]string `json:"php_values,omitempty"` // every setting with the value that runs
-	PHPSet        map[string]string `json:"php_set,omitempty"`    // the settings the site changed
+	PHPExtensions []phpmodules.Item `json:"php_extensions,omitempty"`
+	PHPOverrides  map[string]bool   `json:"php_overrides,omitempty"`
+	PHPSet        map[string]string `json:"php_set,omitempty"` // the settings the site changed
 	PHPMemory     int               `json:"php_memory_default,omitempty"`
 	NodeVer       string            `json:"node_version,omitempty"`
 	PyVer         string            `json:"python_version,omitempty"`
@@ -62,6 +66,24 @@ func sh(timeout time.Duration, name string, args ...string) (string, error) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, name, args...).Output()
 	return strings.TrimSpace(string(out)), err
+}
+
+// siteDiskUsage measures apparent bytes with both GNU and BusyBox du. The
+// short -b option already implies apparent size; BusyBox rejects --apparent-size.
+func siteDiskUsage(home string) (int64, bool) {
+	out, err := sh(8*time.Second, "du", "-sb", home)
+	if err != nil {
+		return 0, true
+	}
+	fields := strings.Fields(out)
+	if len(fields) == 0 {
+		return 0, true
+	}
+	n, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil || n < 0 {
+		return 0, true
+	}
+	return n, false
 }
 
 func certExpiry(name string) int64 {
@@ -101,10 +123,47 @@ func lastBackup(name string) string {
 // running says whether the site is being served: the PHP pool exists and its master runs, the node unit is active, or (for
 // static and proxy sites) its vhost is in place.
 func running(s site.Site) (bool, string) {
+	if distro.HostFamily() == distro.Alpine {
+		if _, err := os.Stat(provision.AlpineVhostPath(s)); err != nil {
+			return false, "nginx"
+		}
+		if _, err := sh(3*time.Second, "rc-service", "nginx", "status"); err != nil {
+			return false, "nginx"
+		}
+		if s.Kind == site.PHP {
+			svc := distro.Alpine.PHPService(s.PHPVersion)
+			if s.PHPProfileName() != "" {
+				svc = s.PHPProfileName()
+			}
+			fi, err := os.Stat(provision.AlpinePHPSocket(s))
+			if err != nil || fi.Mode()&os.ModeSocket == 0 {
+				return false, svc
+			}
+			_, err = sh(3*time.Second, "rc-service", svc, "status")
+			if err == nil && s.Apache() {
+				front := provision.AlpineApacheService(s)
+				if fi, e := os.Stat(site.ApacheSocket(s.Name)); e != nil || fi.Mode()&os.ModeSocket == 0 {
+					return false, front
+				}
+				_, err = sh(3*time.Second, "rc-service", front, "status")
+				return err == nil, svc + " + " + front
+			}
+			return err == nil, svc
+		}
+		if s.Kind == site.Node || s.Kind == site.Python || s.Kind == site.Go {
+			svc := provision.AlpineAppService(s)
+			_, err := sh(3*time.Second, "rc-service", svc, "status")
+			return err == nil, svc
+		}
+		return s.Kind == site.Static || s.Kind == site.Proxy, "nginx"
+	}
 	switch s.Kind {
 	case site.PHP:
 		svc := distro.PHPService(s.PHPVersion)
-		socket := provision.PHPSocket(s.Name)
+		socket := s.NginxPHPSocket()
+		if s.PHPProfileName() != "" {
+			svc = s.PHPProfileName() + ".service"
+		}
 		units := []string{svc}
 		if s.Apache() {
 			socket = site.ApachePHPSocket(s.Name)
@@ -130,6 +189,9 @@ func running(s site.Site) (bool, string) {
 
 func buildInfo(s site.Site, ramMB int) siteInfo {
 	p := tune.New(tune.Input{RAMMB: ramMB, CPUs: 1})
+	if distro.HostFamily() == distro.Alpine {
+		p = p.AlpineLowMemory()
+	}
 	in := siteInfo{Name: s.Name, Kind: string(s.Kind), User: s.User, Hostnames: s.Hostnames, Root: s.Root, TLS: s.TLS,
 		InstalledPHP: site.InstalledPHP(), InstalledNode: site.InstalledNode(unit.NodeRoot), InstalledPy: site.InstalledPython("/usr/bin")}
 	if sub, ok := s.RootSub(); ok {
@@ -142,16 +204,14 @@ func buildInfo(s site.Site, ramMB int) siteInfo {
 	}
 	in.Running, in.RunDetail = running(s)
 	in.LastBackup = lastBackup(s.Name)
-	if out, err := sh(8*time.Second, "du", "-sb", "--apparent-size", "/home/"+s.User); err == nil {
-		if f := strings.Fields(out); len(f) > 0 {
-			in.DiskBytes, _ = strconv.ParseInt(f[0], 10, 64)
-		}
-	} else {
-		in.DiskCut = true // too large to measure quickly: the page says so rather than showing a wrong number
-	}
+	in.DiskBytes, in.DiskCut = siteDiskUsage("/home/" + s.User)
 	switch s.Kind {
 	case site.PHP:
 		in.PHPBackend = s.PHPBackend
+		if os.Geteuid() == 0 && !resourceprofile.Detect().Limited() && s.App == "" && !s.Apache() && s.CustomVhost == "" && phpmodules.Supported(distro.HostFamily(), s.PHPVersion) {
+			in.PHPExtensions, _ = phpmodules.Discover(context.Background(), distro.HostFamily(), s.PHPVersion)
+			in.PHPOverrides = s.PHPExtensions
+		}
 		in.PHPVersion, in.PHPSet, in.PHPMemory = s.PHPVersion, s.PHPIni, p.PHPMemoryLimitMB
 		in.PHPValues = map[string]string{}
 		for _, k := range site.PHPSettings("") {
@@ -165,6 +225,10 @@ func buildInfo(s site.Site, ramMB int) siteInfo {
 		in.Entry, in.Port, in.MemMB = s.Entry, s.NodePort, s.MemMB
 	case site.Proxy:
 		in.Upstream = s.Upstream
+	}
+	if distro.HostFamily() == distro.Alpine {
+		in.Nginx, _ = provision.AlpineVhost(s)
+		return in
 	}
 	if conf, err := vhost.Render(s, vhost.Options{TLS: s.TLS, CertDir: provision.CertDir(s.Name)}); err == nil {
 		in.Nginx = conf

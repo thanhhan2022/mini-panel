@@ -47,7 +47,11 @@ func (r Request) mailArgv() ([]string, error) {
 		return []string{"mail", "ssl", "-apply"}, nil
 	case "mail.webmail":
 		// No -binary here: a request from the web side can only ask for the program of the release, never name a file.
-		return []string{"mail", "webmail", "-on=" + strconv.FormatBool(r.Enable), "-apply"}, nil
+		args := []string{"mail", "webmail", "-on=" + strconv.FormatBool(r.Enable), "-apply"}
+		if r.Enable {
+			args = append(args, "-public="+strconv.FormatBool(r.MailPublic))
+		}
+		return args, nil
 	case "mail.domainadd", "mail.domaindel":
 		if err := mail.ValidDomain(r.MailDomain); err != nil {
 			return nil, err

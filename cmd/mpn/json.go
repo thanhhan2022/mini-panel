@@ -8,6 +8,7 @@ import (
 // The list commands print these with -json, which is what the web panel reads. Slices are never nil, so an empty
 // result is [] and not null.
 type siteRow struct {
+	Generation  string   `json:"generation"`
 	Name        string   `json:"name"`
 	Kind        string   `json:"kind"`
 	User        string   `json:"user"`
@@ -37,6 +38,7 @@ type backupRow struct {
 	State     string   `json:"state"` // ok, incomplete or unreadable
 	Files     bool     `json:"files"`
 	Databases []string `json:"databases"`
+	SQLiteIDs []string `json:"sqlite_ids,omitempty"`
 	SizeMB    float64  `json:"size_mb"`
 }
 

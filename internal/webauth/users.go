@@ -45,20 +45,22 @@ const MaxUsers = 50
 
 // User is a delegated account: it signs in to the panel and can work only on the websites it is given, each with a role.
 type User struct {
-	Name     string          `json:"name"`
-	Hash     string          `json:"hash"`
-	Disabled bool            `json:"disabled,omitempty"`
-	Sites    map[string]Role `json:"sites"`
-	TOTP     string          `json:"totp,omitempty"`
-	TOTPStep int64           `json:"totp_step,omitempty"`
-	Created  int64           `json:"created,omitempty"`
+	Name             string            `json:"name"`
+	Hash             string            `json:"hash"`
+	Disabled         bool              `json:"disabled,omitempty"`
+	Sites            map[string]Role   `json:"sites"`
+	SiteGenerations  map[string]string `json:"site_generations,omitempty"` // matching immutable identity required for each role
+	TOTP             string            `json:"totp,omitempty"`
+	TOTPStep         int64             `json:"totp_step,omitempty"`
+	ProtectedActions []string          `json:"protected_actions,omitempty"`
+	Created          int64             `json:"created,omitempty"`
 	// PMA lets the user open the database browser for a database of a website they manage. Only the administrator sets it.
 	PMA bool `json:"pma,omitempty"`
 }
 
 // Account returns the password side of u in the form Account.Check takes, so the two-step and password checks are shared.
 func (u User) Account() Account {
-	return Account{User: u.Name, Hash: u.Hash, TOTP: u.TOTP, TOTPStep: u.TOTPStep}
+	return Account{User: u.Name, Hash: u.Hash, TOTP: u.TOTP, TOTPStep: u.TOTPStep, ProtectedActions: u.ProtectedActions}
 }
 
 // Check reports whether name and pw are right for this user, with the same timing as the administrator's check.

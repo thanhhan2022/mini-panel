@@ -59,6 +59,8 @@ var tpl = template.Must(template.New("vhost").Funcs(template.FuncMap{"apacheSock
 {{- end}}
 {{- if eq .Site.Kind "static"}}
     index index.html;
+    # Static sites must never send PHP source, including after a type change.
+    location ~* \.(?:php[0-9]*|phtml|phar|inc)(?:[./]|$) { return 404; }
     set $mpn_static_root {{.Site.Root}};
     if (-d /var/lib/mpn-deploy/{{.Site.Name}}/active/root) {
         set $mpn_static_root /var/lib/mpn-deploy/{{.Site.Name}}/active/root;
@@ -108,7 +110,7 @@ var tpl = template.Must(template.New("vhost").Funcs(template.FuncMap{"apacheSock
         try_files $uri =404;
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
-        fastcgi_pass unix:/run/php/{{.Site.Name}}.sock;
+        fastcgi_pass unix:{{.Site.NginxPHPSocket}};
         fastcgi_read_timeout {{.Timeout}}s;
     }
 {{- else}}
@@ -131,7 +133,7 @@ var tpl = template.Must(template.New("vhost").Funcs(template.FuncMap{"apacheSock
             fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
             fastcgi_param DOCUMENT_ROOT $realpath_root;
             try_files $fastcgi_script_name =404;
-            fastcgi_pass unix:/run/php/{{.Site.Name}}.sock;
+            fastcgi_pass unix:{{.Site.NginxPHPSocket}};
             fastcgi_read_timeout {{.Timeout}}s;
 {{- end}}
 {{define "ssl"}}

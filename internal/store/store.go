@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // pure-Go driver, so the binary stays static
+	"modernc.org/sqlite" // pure-Go driver, so the binary stays static
 
 	"mpn/internal/site"
 )
@@ -215,6 +216,10 @@ CREATE TABLE sites_new (
 INSERT INTO sites_new SELECT id, name, kind, system_user, root_dir, php_version, app_port, node_version, entry, upstream, created_at, tls, php_ini, mem_mb, py_version, www, allow_http, ssl_mode, vhost, speed, app, webmail, app_ready, php_backend FROM sites;
 DROP TABLE sites;
 ALTER TABLE sites_new RENAME TO sites;`,
+	`ALTER TABLE sites ADD COLUMN generation TEXT NOT NULL DEFAULT '';
+UPDATE sites SET generation = lower(hex(randomblob(16)));
+CREATE UNIQUE INDEX sites_generation ON sites(generation);`,
+	`ALTER TABLE sites ADD COLUMN php_extensions TEXT NOT NULL DEFAULT '';`,
 }
 
 // noForeignKeys, at the start of a migration, runs it with foreign key enforcement off and checks them again afterwards.
@@ -276,53 +281,105 @@ func restrict(path string) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// A fresh panel's helper and CLI may open the same database concurrently.
+// Re-read user_version after acquiring SQLite's write reservation; a version
+// observed before the lock must never authorize a migration a second time.
 func (s *Store) migrate() error {
-	var v int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
-		return err
-	}
-	switch {
-	case v == schemaVersion:
-		return nil
-	case v > schemaVersion:
-		return fmt.Errorf("database schema %d is newer than this build supports (%d)", v, schemaVersion)
-	}
-	for i := v; i < len(migrations); i++ {
-		if err := s.runMigration(i); err != nil {
-			return fmt.Errorf("migrating database to version %d: %w", i+1, err)
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		var v int
+		err := s.db.QueryRow("PRAGMA user_version").Scan(&v)
+		if err == nil {
+			switch {
+			case v == schemaVersion:
+				return nil
+			case v < 0:
+				return fmt.Errorf("invalid negative database schema %d", v)
+			case v > schemaVersion:
+				return fmt.Errorf("database schema %d is newer than this build supports (%d)", v, schemaVersion)
+			}
+			err = s.runMigration(v)
+			if err == nil {
+				continue
+			}
+			err = fmt.Errorf("migrating database to version %d: %w", v+1, err)
 		}
-	}
-	return nil
-}
-
-func (s *Store) runMigration(i int) error {
-	if strings.HasPrefix(migrations[i], noForeignKeys) {
-		// The pragma has no effect inside a transaction. There is one connection, so it holds for the whole migration.
-		if _, err := s.db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+		// SQLite can report BUSY during the first WAL connection as well
+		// as while another process has a writer reservation. Retry only
+		// those lock errors, never DDL errors or a corrupted schema.
+		var sqliteErr *sqlite.Error
+		if !errors.As(err, &sqliteErr) || (sqliteErr.Code()&0xff != 5 && sqliteErr.Code()&0xff != 6) || time.Now().After(deadline) {
 			return err
 		}
-		defer s.db.Exec("PRAGMA foreign_keys = ON")
+		time.Sleep(50 * time.Millisecond)
 	}
-	tx, err := s.db.Begin()
+}
+
+func (s *Store) runMigration(i int) (retErr error) {
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(migrations[i]); err != nil {
+	defer conn.Close()
+
+	// Foreign key state is connection-local and cannot change inside a
+	// transaction. Keep the same reserved connection for the entire step.
+	noFK := strings.HasPrefix(migrations[i], noForeignKeys)
+	if noFK {
+		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+			return err
+		}
+		defer func() {
+			if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("restore foreign keys: %w", err))
+			}
+		}()
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
-	if strings.HasPrefix(migrations[i], noForeignKeys) {
-		var table string
-		if err := tx.QueryRow("PRAGMA foreign_key_check").Scan(&table); err == nil {
+	committed := false
+	defer func() {
+		if !committed {
+			if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("rollback migration: %w", err))
+			}
+		}
+	}()
+	var current int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+		return err
+	}
+	if current > schemaVersion || current < i {
+		return fmt.Errorf("unexpected database schema %d (expected %d through %d)", current, i, schemaVersion)
+	}
+	if current > i {
+		// Another opener committed this step while we waited. Release
+		// the reservation and let the outer loop read the new version.
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, migrations[i]); err != nil {
+		return err
+	}
+	if noFK {
+		var table, parent string
+		var rowid sql.NullInt64
+		var fk int
+		if err := conn.QueryRowContext(ctx, "PRAGMA foreign_key_check").Scan(&table, &rowid, &parent, &fk); err == nil {
 			return fmt.Errorf("the rebuilt tables break a foreign key in %q", table)
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 	}
-	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func nullStr(v string) any {
@@ -372,12 +429,14 @@ func (s *Store) AddSite(st site.Site) error {
 		return existsError{"site name"}
 	}
 	var php, upstream, phpIni any
+	phpExtensions := ""
 	var port, nodeVer, entry, pyVer any
 	mem := 0
 	switch st.Kind {
 	case site.PHP:
 		php = nullStr(st.PHPVersion)
 		phpIni = iniJSON(st.PHPIni)
+		phpExtensions = extensionJSON(st.PHPExtensions)
 	case site.Node:
 		port, nodeVer, entry, mem = appPort(st), nullStr(st.NodeVersion), nullStr(st.Entry), st.MemMB
 	case site.Python:
@@ -393,8 +452,8 @@ func (s *Store) AddSite(st site.Site) error {
 	}
 	defer tx.Rollback()
 	mode := sslModeOf(st)
-	res, err := tx.Exec(`INSERT INTO sites (name, kind, system_user, root_dir, php_version, app_port, node_version, py_version, entry, upstream, tls, ssl_mode, php_ini, mem_mb, www, allow_http, app, php_backend, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, st.Name, string(st.Kind), st.User, st.Root, php, port, nodeVer, pyVer, entry, upstream, mode != "", mode, phpIni, mem, st.WWW, st.AllowHTTP, st.App, st.PHPBackend, time.Now().Unix())
+	res, err := tx.Exec(`INSERT INTO sites (name, kind, system_user, root_dir, php_version, app_port, node_version, py_version, entry, upstream, tls, ssl_mode, php_ini, mem_mb, www, allow_http, app, php_backend, created_at, php_extensions, generation)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,lower(hex(randomblob(16))))`, st.Name, string(st.Kind), st.User, st.Root, php, port, nodeVer, pyVer, entry, upstream, mode != "", mode, phpIni, mem, st.WWW, st.AllowHTTP, st.App, st.PHPBackend, time.Now().Unix(), phpExtensions)
 	if err != nil {
 		return wrap(err)
 	}
@@ -572,7 +631,7 @@ func (s *Store) AllocNodePort(lo, hi int) (int, error) {
 
 // load reads sites matching where (a fixed string from this package, never user input) and their hostnames.
 func (s *Store) load(where string, args ...any) ([]site.Site, error) {
-	rows, err := s.db.Query(`SELECT id, name, kind, system_user, root_dir, php_version, app_port, node_version, py_version, entry, upstream, tls, ssl_mode, php_ini, mem_mb, www, allow_http, vhost, speed, webmail, app, app_ready, php_backend
+	rows, err := s.db.Query(`SELECT id, name, kind, system_user, root_dir, php_version, app_port, node_version, py_version, entry, upstream, tls, ssl_mode, php_ini, mem_mb, www, allow_http, vhost, speed, webmail, app, app_ready, php_backend, generation, php_extensions
 		FROM sites `+where+` ORDER BY name`, args...)
 	if err != nil {
 		return nil, err
@@ -582,14 +641,20 @@ func (s *Store) load(where string, args ...any) ([]site.Site, error) {
 	for rows.Next() {
 		var id int64
 		var st site.Site
-		var kind string
+		var kind, extensions string
 		var php, up, nodeVer, pyVer, entry, ini sql.NullString
 		var port sql.NullInt64
-		if err := rows.Scan(&id, &st.Name, &kind, &st.User, &st.Root, &php, &port, &nodeVer, &pyVer, &entry, &up, &st.TLS, &st.SSLMode, &ini, &st.MemMB, &st.WWW, &st.AllowHTTP, &st.CustomVhost, &st.Speed, &st.Webmail, &st.App, &st.AppReady, &st.PHPBackend); err != nil {
+		if err := rows.Scan(&id, &st.Name, &kind, &st.User, &st.Root, &php, &port, &nodeVer, &pyVer, &entry, &up, &st.TLS, &st.SSLMode, &ini, &st.MemMB, &st.WWW, &st.AllowHTTP, &st.CustomVhost, &st.Speed, &st.Webmail, &st.App, &st.AppReady, &st.PHPBackend, &st.Generation, &extensions); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		st.SSLMode = sslModeOf(st)
+		if extensions != "" {
+			if err := json.Unmarshal([]byte(extensions), &st.PHPExtensions); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("site %q: invalid stored PHP extensions", st.Name)
+			}
+		}
 		if ini.String != "" {
 			if err := json.Unmarshal([]byte(ini.String), &st.PHPIni); err != nil {
 				rows.Close()
@@ -667,10 +732,12 @@ func (s *Store) ChangeSiteKind(st site.Site, from site.Kind) error {
 
 func (s *Store) updateSiteSettings(st site.Site, from site.Kind) error {
 	var php, upstream, phpIni, port, nodeVer, pyVer, entry any
+	phpExtensions := ""
 	mem := 0
 	switch st.Kind {
 	case site.PHP:
 		php, phpIni = nullStr(st.PHPVersion), iniJSON(st.PHPIni)
+		phpExtensions = extensionJSON(st.PHPExtensions)
 	case site.Node:
 		port, nodeVer, entry, mem = appPort(st), nullStr(st.NodeVersion), nullStr(st.Entry), st.MemMB
 	case site.Python:
@@ -680,8 +747,8 @@ func (s *Store) updateSiteSettings(st site.Site, from site.Kind) error {
 	case site.Proxy:
 		upstream = nullStr(st.Upstream)
 	}
-	res, err := s.db.Exec(`UPDATE sites SET kind = ?, root_dir = ?, php_version = ?, php_ini = ?, app_port = ?, node_version = ?, py_version = ?, entry = ?, upstream = ?, mem_mb = ?, php_backend = ?
-		WHERE name = ? AND kind = ? AND system_user = ?`, st.Kind, st.Root, php, phpIni, port, nodeVer, pyVer, entry, upstream, mem, st.PHPBackend, st.Name, from, st.User)
+	res, err := s.db.Exec(`UPDATE sites SET kind = ?, root_dir = ?, php_version = ?, php_ini = ?, app_port = ?, node_version = ?, py_version = ?, entry = ?, upstream = ?, mem_mb = ?, php_backend = ?, php_extensions = ?
+		WHERE name = ? AND kind = ? AND system_user = ?`, st.Kind, st.Root, php, phpIni, port, nodeVer, pyVer, entry, upstream, mem, st.PHPBackend, phpExtensions, st.Name, from, st.User)
 	if err != nil {
 		return wrap(err)
 	}
@@ -689,4 +756,13 @@ func (s *Store) updateSiteSettings(st site.Site, from site.Kind) error {
 		return fmt.Errorf("site %q: %w", st.Name, ErrNotFound)
 	}
 	return nil
+}
+
+// extensionJSON stores only validated overrides; empty inherits the runtime.
+func extensionJSON(v map[string]bool) string {
+	if len(v) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
 }

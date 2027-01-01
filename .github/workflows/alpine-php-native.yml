@@ -1,0 +1,194 @@
+name: Alpine native PHP 8.3–8.5 (experimental)
+on:
+  push:
+    branches: [test/alpine-compatibility]
+    paths:
+      - '.github/workflows/alpine-php-native.yml'
+      - 'internal/installer/alpine_php*.go'
+      - 'internal/installer/ioncube*.go'
+      - 'internal/phpmodules/**'
+      - 'internal/provision/alpine*.go'
+      - 'cmd/mpn/siteextensions.go'
+      - 'internal/site/phpextensions.go'
+      - 'internal/store/store.go'
+      - 'internal/distro/platform.go'
+      - 'internal/apps/install.go'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Unit tests
+        run: go test ./internal/distro ./internal/installer ./internal/services ./internal/provision ./internal/phpmodules ./internal/apps ./internal/ctl ./internal/web
+      - name: Build CLI and lab installer
+        run: |
+          mkdir -p "$RUNNER_TEMP/php-lab"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/php-lab/mpn" ./cmd/mpn
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/php-lab/installer.test" ./internal/installer
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/php-lab/phpmodules.test" ./internal/phpmodules
+      - name: Native installations, versioned FPM sockets and SQLite
+        run: |
+          set -euo pipefail
+          docker run --rm --init -i --memory=1024m --memory-swap=1024m --cpus=2 -v "$RUNNER_TEMP/php-lab:/opt/test:ro" alpine:3.25 sh -es <<'ALPINE'
+          set -eu
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          apk add --no-cache openrc nginx nginx-openrc curl jq
+          printf '\nrc_sys="docker"\n' >> /etc/rc.conf
+          mkdir -p /run/openrc
+          printf 'default\n' > /run/openrc/softlevel
+          cat >/etc/init.d/container-net <<'SERVICE'
+          #!/sbin/openrc-run
+          depend() { provide net; }
+          start() { ip route >/dev/null; }
+          SERVICE
+          chmod +x /etc/init.d/container-net
+          rc-update add container-net default
+          rc-service container-net start
+          rm -f /etc/nginx/http.d/default.conf
+          MPN_ALPINE_LAB=1 /opt/test/installer.test -test.run '^TestAlpineLabPanelApply$' -test.v -test.timeout=10m
+          for version in 8.3 8.4 8.5; do
+            short="$(echo "$version" | tr -d .)"
+            mpn services install -key "php-$version" -apply
+            loader="/opt/mpn/ioncube/$version/ioncube_loader.so"
+            if [ "$(uname -m)" = x86_64 ]; then
+              test -f "$loader"
+              "php$short" -r 'exit(function_exists("ioncube_loader_version") ? 1 : 0);'
+              "php$short" -n -d "zend_extension=$loader" -r 'exit(function_exists("ioncube_loader_version") ? 0 : 1);'
+              echo "IONCUBE_STAGED_DISABLED version=$version"
+            else
+              test ! -e "$loader"
+            fi
+            MPN_TEST_PHP_PROFILE="$version" /opt/test/phpmodules.test -test.run "^TestRealAlpinePHPProfile$" -test.v
+            if rc-service "php-fpm$short" status; then echo "unexpected running unused PHP"; exit 1; fi
+            mpn services status -json | jq -e --arg key "php-$version" '.[] | select(.key==$key) | .installed and (.active|not)'
+            "php$short" -r 'if(!class_exists("SQLite3") || !in_array("sqlite", PDO::getAvailableDrivers())) exit(1);'
+            mpn site add -name "php-$short" -kind php -php "$version" -host "php$short.example.test" -user "labphp$short"
+            mpn site apply -name "php-$short" -apply -ram 512
+            printf '%s\n' '<?php echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION." ".(new SQLite3(":memory:"))->querySingle("SELECT 42");' > "/home/labphp$short/htdocs/probe.php"
+            chmod 0644 "/home/labphp$short/htdocs/probe.php"
+            chown "labphp$short:nginx" "/home/labphp$short/htdocs/probe.php"
+            for i in $(seq 1 15); do test -S "/run/php-fpm$short/mpn-site-php-$short.sock" && break; sleep 1; done
+            test -S "/run/php-fpm$short/mpn-site-php-$short.sock"
+            test -L "/etc/runlevels/default/php-fpm$short"
+          done
+          for version in 8.3 8.4 8.5; do
+            short="$(echo "$version" | tr -d .)"
+            got=""
+            for i in $(seq 1 15); do
+              got="$(curl --noproxy "*" -fsS --max-time 10 -H "Host: php$short.example.test" http://127.0.0.1/probe.php 2>/dev/null || true)"
+              test "$got" = "$version 42" && break
+              sleep 1
+            done
+            if ! test "$got" = "$version 42"; then
+              printf 'unexpected body: %s\n' "$got"
+              ls -la "/home/labphp$short/htdocs" "/run/php-fpm$short"
+              cat /var/log/mpn/sites/"php-$short"/error.log /var/log/nginx/error.log /var/log/php*/error.log /var/log/php*-fpm.log || true
+              ps -ef | grep php || true
+              rc-service "php-fpm$short" status || true
+              nginx -T || true
+              curl --noproxy "*" -sS -i -H "Host: php$short.example.test" http://127.0.0.1/probe.php || true
+              exit 1
+            fi
+            echo "PHP_NATIVE_PASS arch=$(uname -m) version=$version result=$got"
+          done
+          # Verify an actual in-place PHP version and website type change.
+          # Keep the original files, identity and unrelated PHP 8.4 website.
+          probe() {
+            for attempt in $(seq 1 15); do
+              got="$(curl --noproxy "*" -fsS --max-time 10 -H "Host: $1" "http://127.0.0.1/$2" 2>/dev/null || true)"
+              test "$got" = "$3" && return 0
+              sleep 1
+            done
+            printf 'unexpected site response: %s\n' "$got" >&2
+            return 1
+          }
+          checksum="$(sha256sum /home/labphp83/htdocs/probe.php)"
+          mpn site set -name php-83 -php 8.4 -ini memory_limit=64M -apply -ram 512
+          probe php83.example.test probe.php '8.4 42'
+          probe php84.example.test probe.php '8.4 42'
+          test ! -S /run/php-fpm83/mpn-site-php-83.sock
+          test ! -L /etc/runlevels/default/php-fpm83
+          printf '%s\n' '<?php echo ini_get("memory_limit");' >/home/labphp83/htdocs/memory.php
+          chown labphp83:nginx /home/labphp83/htdocs/memory.php
+          chmod 0644 /home/labphp83/htdocs/memory.php
+          probe php83.example.test memory.php '64M'
+          # Two websites with the same PHP version, one isolated. The
+          # shared runtime and other website must retain SQLite.
+          for short in 83 84; do
+            printf '%s\n' '<?php echo (class_exists("SQLite3") ? "sqlite-on" : "sqlite-off")." ".(function_exists("ioncube_loader_version") ? "ioncube-on" : "ioncube-off");' > "/home/labphp$short/htdocs/extensions.php"
+            chown "labphp$short:nginx" "/home/labphp$short/htdocs/extensions.php"
+            chmod 0644 "/home/labphp$short/htdocs/extensions.php"
+          done
+          probe php83.example.test extensions.php 'sqlite-on ioncube-off'
+          probe php84.example.test extensions.php 'sqlite-on ioncube-off'
+          loader=""
+          expected='sqlite-off ioncube-off'
+          if [ "$(uname -m)" = x86_64 ]; then
+            loader="-extension ioncube=true"
+            expected='sqlite-off ioncube-on'
+          fi
+          mpn site extensions -name php-83 -php 8.4 -extension sqlite3=false -extension pdo_sqlite=false $loader -apply
+          probe php83.example.test extensions.php "$expected"
+          probe php84.example.test extensions.php 'sqlite-on ioncube-off'
+          mpn site info -name php-83 | jq -e '.php_overrides.sqlite3 == false and .running'
+          php84 -r 'exit(class_exists("SQLite3") && !function_exists("ioncube_loader_version") ? 0 : 1);'
+          # Re-applying and setting normal PHP values must preserve the
+          # isolated profile. Changing PHP versions requires reset.
+          mpn site apply -name php-83 -apply -ram 512
+          probe php83.example.test extensions.php "$expected"
+          mpn site set -name php-83 -ini memory_limit=96M -apply -ram 512
+          probe php83.example.test memory.php '96M'
+          probe php84.example.test extensions.php 'sqlite-on ioncube-off'
+          if mpn site set -name php-83 -php 8.5 -apply; then exit 1; fi
+          if mpn site extensions -name php-83 -php 8.4 -extension ../../etc/passwd=true -apply; then exit 1; fi
+          probe php83.example.test extensions.php "$expected"
+          # Reset must restore shared routing and remove the private master.
+          mpn site extensions -name php-83 -php 8.4 -apply
+          probe php83.example.test extensions.php 'sqlite-on ioncube-off'
+          probe php84.example.test extensions.php 'sqlite-on ioncube-off'
+          test -z "$(find /etc/runlevels/default -name 'mpn-php-site-php-83-*')"
+          test -z "$(find /run/mpn-php-sites -name 'mpn-php-site-php-83-*')"
+          echo ALPINE_SITE_EXTENSION_ISOLATION_PASS
+          if mpn site set -name php-83 -php 7.5 -apply; then exit 1; fi
+          probe php83.example.test probe.php '8.4 42'
+          mpn site set -name php-83 -kind static -from-kind php -apply -ram 512
+          printf 'static-ok\n' >/home/labphp83/htdocs/probe.txt
+          chown labphp83:nginx /home/labphp83/htdocs/probe.txt
+          chmod 0644 /home/labphp83/htdocs/probe.txt
+          probe php83.example.test probe.txt static-ok
+          # Nginx reload is asynchronous; wait for new workers, not for a
+          # request still served by the previous PHP vhost configuration.
+          code=""
+          for i in $(seq 1 15); do
+            code="$(curl --noproxy "*" -sS -o /dev/null -w '%{http_code}' -H 'Host: php83.example.test' http://127.0.0.1/probe.php || true)"
+            test "$code" = 404 && break
+            sleep 1
+          done
+          if ! test "$code" = 404; then
+            echo "static PHP source check failed: HTTP $code" >&2
+            cat /etc/nginx/http.d/mpn-site-php-83.conf
+            exit 1
+          fi
+          probe php84.example.test probe.php '8.4 42'
+          mpn site set -name php-83 -kind php -from-kind static -php 8.5 -apply -ram 512
+          probe php83.example.test probe.php '8.5 42'
+          probe php85.example.test probe.php '8.5 42'
+          test "$checksum" = "$(sha256sum /home/labphp83/htdocs/probe.php)"
+          echo ALPINE_SITE_CHANGE_PASS
+          if mpn services install -key php-7.5; then exit 1; fi
+          ALPINE

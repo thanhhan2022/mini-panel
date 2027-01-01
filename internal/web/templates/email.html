@@ -46,8 +46,8 @@
     {{if eq $m.Cert.Mode "letsencrypt"}}
     <p class="mt-2 text-sm text-muted-foreground">{{T "mail.cert.days" $m.Cert.Days}}{{if $m.Cert.Issuer}} · {{$m.Cert.Issuer}}{{end}}</p>
     {{else}}<p class="alert-warn mt-3">{{T "mail.tls.note" $m.Host}}</p>{{end}}
-    <form method="post" action="/email/ssl" class="mt-3"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn-secondary">{{if eq $m.Cert.Mode "letsencrypt"}}{{T "mail.cert.renew"}}{{else}}{{T "mail.cert.get"}}{{end}}</button></form>
-    <p class="hint">{{T "mail.cert.hint" $m.Host (or $m.ServerIP "–")}}</p>
+    {{if or (not .AlpineLab) .AlpinePublic}}<form method="post" action="/email/ssl" class="mt-3"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="btn-secondary">{{if eq $m.Cert.Mode "letsencrypt"}}{{T "mail.cert.renew"}}{{else}}{{T "mail.cert.get"}}{{end}}</button></form>
+    <p class="hint">{{T "mail.cert.hint" $m.Host (or $m.ServerIP "–")}}</p>{{end}}
   </div>
   <details class="mt-4 rounded-lg border border-border">
     <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-rose-700 dark:text-rose-400">{{T "mail.off.title2"}}</summary>
@@ -95,11 +95,11 @@
     <span>{{if $m.Webmail.On}}<span class="badge-teal">{{T "mail.on.badge"}}</span>{{else}}<span class="badge-gray">{{T "sec.f2b.off"}}</span>{{end}}</span>
   </div>
   {{if $m.Webmail.On}}
-  <p class="mt-4 text-sm"><a class="link font-mono" href="{{$m.WebURL}}" target="_blank" rel="noopener noreferrer">{{$m.WebURL}}</a></p>
+  {{if and .AlpineLab (not $m.Webmail.Public)}}<p class="hint">{{T "alpine.webmail.local"}}</p><form method="post" action="/email/webmail" class="mt-3"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="1"><input type="hidden" name="public" value="1"><button class="btn-secondary">{{T "alpine.webmail.public"}}</button></form>{{else}}<p class="mt-4 text-sm"><a class="link font-mono" href="{{$m.WebURL}}" target="_blank" rel="noopener noreferrer">{{$m.WebURL}}</a></p>{{end}}
   <p class="hint">{{T "mail.web.idle"}}</p>
   <form method="post" action="/email/webmail" class="mt-4"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="0"><button class="btn-secondary">{{T "mail.web.off"}}</button></form>
   {{else}}
-  <form method="post" action="/email/webmail" class="mt-4"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="1"><button class="btn-primary">{{T "mail.web.on"}}</button></form>
+  <form method="post" action="/email/webmail" class="mt-4"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="1">{{if .AlpineLab}}<label class="flex gap-2 my-3"><input type="checkbox" name="public" value="1" checked>{{T "alpine.webmail.public"}}</label>{{end}}<button class="btn-primary">{{T "mail.web.on"}}</button></form>
   <p class="hint">{{T "mail.web.note"}}</p>
   {{end}}
 </section>

@@ -1,0 +1,98 @@
+name: Legacy PHP native platform and architecture verification
+on:
+  push:
+    branches: [test/legacy-php-platforms]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: legacy-php-platforms-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  stop_superseded:
+    # One explicitly superseded run from before concurrency was declared.
+    # This job's token can only act in this repository, and the target
+    # run ID is fixed. Remove this transition job once cancellation settles.
+    if: github.ref == 'refs/heads/test/legacy-php-platforms'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    continue-on-error: true
+    steps:
+      - name: Stop the superseded full-matrix run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          target=52715804247
+          run="repos/$GH_REPO/actions/runs/$target"
+          status="$(gh api "$run" --jq .status)"
+          if [ "$status" != completed ]; then
+            gh api --method POST "$run/cancel" || {
+              [ "$(gh api "$run" --jq .status)" = completed ] || exit 1
+            }
+          fi
+          for i in $(seq 1 20); do
+            if [ "$(gh api "$run" --jq .status)" = completed ]; then
+              gh api "$run" --jq '"SUPERSEDED_RUN_DONE conclusion=" + .conclusion'
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Cancellation requested but previous run has not yet settled"
+  boot:
+    needs: stop_superseded
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/test/legacy-php-platforms' }}
+    name: ${{ matrix.platform.os }} / ${{ matrix.platform.arch }} / ${{ matrix.php }}
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # Retry only the failed EL10 ARM64 8.0–8.2 group from run 52730091630.
+        platform:
+          - {os: el10, arch: arm64, runner: ubuntu-24.04-arm}
+        php: ['8.0,8.1,8.2']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build native candidate and test profile compiler
+        run: |
+          go test ./internal/provision ./internal/phpmodules ./internal/installer
+          mkdir -p "$RUNNER_TEMP/legacy-platform"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/legacy-platform/mpn" ./cmd/mpn
+      - name: Install native virtualization tools
+        env:
+          LAB_ARCH: ${{ matrix.platform.arch }}
+        run: |
+          set -eu
+          sudo apt-get update -q
+          if [ "$LAB_ARCH" = arm64 ]; then
+            sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils cloud-image-utils openssh-client openssl gnupg
+          else
+            sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils openssh-client openssl gnupg
+          fi
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+      - name: Verify scripts and boot native guest
+        env:
+          LAB_OS: ${{ matrix.platform.os }}
+          LAB_ARCH: ${{ matrix.platform.arch }}
+          LAB_PHP_SET: ${{ matrix.php }}
+          LAB_DIR: ${{ runner.temp }}/legacy-platform
+        run: |
+          bash -n scripts/ci/legacy-php-platform-host.sh
+          bash -n scripts/ci/legacy-php-platform-guest.sh
+          bash scripts/ci/legacy-php-platform-host.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: legacy-${{ matrix.platform.os }}-${{ matrix.platform.arch }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/legacy-platform/*.log
+          if-no-files-found: warn
+          retention-days: 7

@@ -10,11 +10,20 @@ import (
 	"text/tabwriter"
 
 	"mpn/internal/dbadmin"
+	"mpn/internal/distro"
+	"mpn/internal/resourceprofile"
 )
 
 func runDB(args []string) {
 	if len(args) == 0 {
 		dbUsage()
+	}
+	if distro.HostFamily() == distro.Alpine {
+		switch args[0] {
+		case "add", "list", "passwd", "remove", "pma", "pmadrop", "pmaclean", "adminer", "adminerdrop", "adminerclean":
+		default:
+			fail(errors.New("only local database management is supported on Alpine"))
+		}
 	}
 	switch args[0] {
 	case "add":
@@ -57,7 +66,7 @@ func dbAdmin() dbadmin.Admin {
 	client, err := dbadmin.Detect()
 	fail(err)
 	// With the old password plugin of MySQL on, a password that is set again also moves the user to it, so PHP older than 7.4 can use it.
-	return dbadmin.Admin{R: dbadmin.ExecRunner{Client: client}, Native: mysqlLegacyAuthOn()}
+	return dbadmin.Admin{R: dbadmin.ExecRunner{Client: client}, Native: distro.HostFamily() != distro.Alpine && mysqlLegacyAuthOn()}
 }
 
 func dbAdd(args []string) {
@@ -70,6 +79,11 @@ func dbAdd(args []string) {
 	_ = fs.Parse(args)
 	if *engine != dbadmin.EngineMySQL && *engine != dbadmin.EnginePostgres {
 		fail(fmt.Errorf("-engine must be mysql or postgresql"))
+	}
+	if distro.HostFamily() == distro.Alpine && *engine == dbadmin.EnginePostgres && *apply {
+		if !resourceprofile.Detect().Service("postgresql") || !postgresInstalled() {
+			fail(errors.New("PostgreSQL is not available; install it on the Services page first"))
+		}
 	}
 	st := openStore(*db)
 	defer st.Close()
@@ -174,6 +188,9 @@ func dbPasswd(args []string) {
 		return
 	}
 	adm := adminFor(d.Engine)
+	if distro.HostFamily() == distro.Alpine && d.Engine != dbadmin.EnginePostgres {
+		fail(alpineLocalDB(dbAdmin(), d.Name))
+	}
 	var pw string
 	if *stdin {
 		line, rerr := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -216,6 +233,9 @@ func dbRemove(args []string) {
 		return
 	}
 	adm := dbAdmin()
+	if distro.HostFamily() == distro.Alpine {
+		fail(alpineLocalDB(adm, d.Name))
+	}
 	hosts, _ := adm.Hosts(d.Name)
 	fail(adm.Drop(d.Name))
 	fail(st.DeleteDatabase(d.Name))
@@ -225,4 +245,16 @@ func dbRemove(args []string) {
 		}
 	}
 	fmt.Printf("database %q and its user were deleted\n", d.Name)
+}
+
+// alpineLocalDB refuses to modify a database with remote accounts in the lab.
+func alpineLocalDB(adm dbadmin.Admin, name string) error {
+	hosts, err := adm.Hosts(name)
+	if err != nil {
+		return err
+	}
+	if len(hosts) != 0 {
+		return fmt.Errorf("database %q has remote accounts; unsupported on Alpine", name)
+	}
+	return nil
 }

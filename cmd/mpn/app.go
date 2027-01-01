@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,8 +14,10 @@ import (
 
 	"mpn/internal/apps"
 	"mpn/internal/dbadmin"
+	"mpn/internal/distro"
 	"mpn/internal/installer"
 	"mpn/internal/provision"
+	"mpn/internal/resourceprofile"
 	"mpn/internal/site"
 	"mpn/internal/store"
 	"mpn/internal/tune"
@@ -85,6 +88,19 @@ func appInstall(args []string) {
 	if !ok {
 		fail(fmt.Errorf("-app %q is not one of %v", *appID, apps.IDs()))
 	}
+	alpine := distro.HostFamily() == distro.Alpine
+	if alpine {
+		fail(provision.AlpineValidate(s))
+		if !distro.AlpinePHP(s.PHPVersion) {
+			fail(errors.New("Alpine applications require a supported PHP runtime"))
+		}
+		if *apply && resourceprofile.Detect().Limited() {
+			fail(errors.New("application installer unavailable on the minimum memory profile"))
+		}
+	}
+	if len(s.PHPExtensions) != 0 {
+		fail(errors.New("reset the PHP extension profile before installing an application"))
+	}
 	if s.Kind != site.PHP {
 		fail(errors.New("app-kind: applications are installed in PHP sites only"))
 	}
@@ -92,12 +108,20 @@ func appInstall(args []string) {
 		fail(fmt.Errorf("php %s is not installed on this machine", s.PHPVersion))
 	}
 
-	p := apps.Params{Site: s, Recipe: recipe, Title: *title, AdminUser: *admin, AdminEmail: *email, Locale: *locale}
+	p := apps.Params{Site: s, Recipe: recipe, Title: *title, AdminUser: *admin, AdminEmail: *email, Locale: *locale, Alpine: alpine}
 	var adm *dbadmin.Admin
 	if recipe.NeedsDB() {
 		if *apply {
 			a := dbAdmin()
 			adm = &a
+			if alpine {
+				socket, err := a.R.Run("SELECT @@socket;\n")
+				fail(err)
+				p.DBSocket = strings.TrimSpace(socket)
+			}
+		}
+		if alpine && !*apply {
+			p.DBSocket = "/run/mysqld/mysqld.sock"
 		}
 		p.DBName, err = appDBName(st, s.Name, adm)
 		fail(err)
@@ -124,12 +148,25 @@ func appInstall(args []string) {
 	fmt.Printf("# installing %s in %s\n", recipe.Label, s.Name)
 	fail(runPlanQuiet(prep)) // tools and an empty web root; nothing here changes what a person put in the web root
 	created := false
-	cleanup := func() {
-		_ = runPlanQuiet(apps.CleanupPlan(p))
+	guarded := false
+	cleanup := func() bool {
+		cleanupErr := runPlanQuiet(apps.CleanupPlan(p))
+		if cleanupErr != nil {
+			fmt.Fprintf(os.Stderr, "application cleanup failed: %v\n", cleanupErr)
+		}
+		// Keep phpBB protections active if partially extracted files remain.
+		if guarded && cleanupErr == nil {
+			if restore, restoreErr := provision.AlpineVhostPlan(s); restoreErr == nil {
+				if restoreErr = runPlanQuiet(restore); restoreErr != nil {
+					fmt.Fprintf(os.Stderr, "restoring original vhost failed: %v\n", restoreErr)
+				}
+			}
+		}
 		if created {
 			_ = adm.Drop(p.DBName)
 			_ = st.DeleteDatabase(p.DBName)
 		}
+		return cleanupErr == nil
 	}
 	if recipe.NeedsDB() {
 		fail(st.AddDatabase(s.Name, p.DBName))
@@ -138,6 +175,17 @@ func appInstall(args []string) {
 			fail(err)
 		}
 		created = true
+	}
+	if alpine && recipe.ID == apps.PHPBBID {
+		guard, guardErr := provision.AlpinePHPBBGuardPlan(s)
+		if guardErr == nil {
+			guarded = true
+			guardErr = runPlanQuiet(guard)
+		}
+		if guardErr != nil {
+			cleanup()
+			fail(fmt.Errorf("could not activate phpBB credential protection: %w", guardErr))
+		}
 	}
 	if err := runPlanQuiet(install); err != nil {
 		cleanup()
@@ -153,9 +201,33 @@ func appInstall(args []string) {
 		cleanup()
 		fail(err)
 	}
-	plan, err := provision.ChangePlan(s, cur, provision.Options{Profile: tune.New(tune.Input{RAMMB: *ramFlag, CPUs: 1}), NodeMemMB: 256})
-	fail(err)
-	fail(runPlanQuiet(plan))
+	ram := *ramFlag
+	if alpine {
+		ram = resourceprofile.RAMMiB()
+	}
+	opts := provision.Options{Profile: tune.New(tune.Input{RAMMB: ram, CPUs: 1}), NodeMemMB: 256}
+	var plan installer.Plan
+	if alpine {
+		plan, err = provision.AlpinePlan(cur, opts)
+		if err == nil {
+			err = runPlanQuiet(plan)
+		}
+		if err != nil {
+			if cleaned := cleanup(); cleaned || !guarded {
+				// Restore the original empty site only when cleanup completed.
+				if restore, restoreErr := provision.AlpinePlan(s, opts); restoreErr == nil {
+					if restoreErr = runPlanQuiet(restore); restoreErr != nil {
+						fmt.Fprintf(os.Stderr, "restoring original site failed: %v\n", restoreErr)
+					}
+				}
+			}
+			fail(err)
+		}
+	} else {
+		plan, err = provision.ChangePlan(s, cur, opts)
+		fail(err)
+		fail(runPlanQuiet(plan))
+	}
 	fail(st.UpdateSite(cur))
 	fail(st.SetApp(cur.Name, recipe.ID))
 
@@ -193,6 +265,12 @@ const (
 
 // phpbbTimerPlan starts the check that closes the installer; it stops itself once no phpBB site waits.
 func phpbbTimerPlan() installer.Plan {
+	if distro.HostFamily() == distro.Alpine {
+		return installer.Plan{{Name: "phpBB OpenRC check", Actions: []installer.Action{
+			installer.WriteFile("/etc/init.d/mpn-phpbb-check", "#!/sbin/openrc-run\ncommand=/bin/sh\ncommand_args=\"-c 'while :; do /usr/local/bin/mpn app phpbb-check -apply; sleep 60; done'\"\nsupervisor=supervise-daemon\nrespawn_delay=5\ndepend() { need mariadb; after nginx; }\n", 0755),
+			installer.Run("rc-update", "-u"), installer.Run("rc-update", "add", "mpn-phpbb-check", "default"), installer.Run("rc-service", "mpn-phpbb-check", "start"),
+		}}}
+	}
 	return installer.Plan{{Name: "phpBB check", Actions: []installer.Action{
 		installer.WriteFile("/etc/systemd/system/mpn-phpbb-check.service", phpbbService, 0o644),
 		installer.WriteFile("/etc/systemd/system/"+phpbbTimerName, phpbbTimer, 0o644),
@@ -208,6 +286,9 @@ func phpbbCheck(args []string) {
 	db := fs.String("db", defaultDB, "database path")
 	apply := fs.Bool("apply", false, "close the installers that are done (Linux, root); otherwise only report")
 	_ = fs.Parse(args)
+	if *apply {
+		requireLinuxRoot()
+	}
 	st := openStore(*db)
 	defer st.Close()
 	sites, err := st.ListSites()
@@ -229,7 +310,13 @@ func phpbbCheck(args []string) {
 		}
 		cur := s
 		cur.AppReady = true
-		plan, err := provision.VhostPlan(cur, "")
+		var plan installer.Plan
+		var err error
+		if distro.HostFamily() == distro.Alpine {
+			plan, err = provision.AlpineVhostPlan(cur)
+		} else {
+			plan, err = provision.VhostPlan(cur, "")
+		}
 		if err == nil {
 			err = runPlanQuiet(append(plan, apps.PHPBBFinishPlan(cur)...))
 		}
@@ -243,14 +330,21 @@ func phpbbCheck(args []string) {
 		}
 		fmt.Printf("%s: installed; the installer is closed and install/ removed\n", s.Name)
 	}
-	if waiting == 0 && *apply {
+	if waiting == 0 && *apply && distro.HostFamily() != distro.Alpine {
 		_ = runPlanQuiet(installer.Plan{{Name: "phpBB check", Actions: []installer.Action{installer.Run("sh", "-c", "systemctl disable --now "+phpbbTimerName+" 2>/dev/null || true")}}})
 	}
 }
 
 // phpbbDone reads config.php of the site and asks the database for a founder. Without apply the database is not asked.
 func phpbbDone(s site.Site, apply bool) (bool, string) {
-	b, err := os.ReadFile(filepath.Join(site.HtdocsOf(s.User), "config.php"))
+	var b []byte
+	var err error
+	file := filepath.Join(site.HtdocsOf(s.User), "config.php")
+	if apply {
+		b, err = exec.Command("runuser", "-u", s.User, "--", "head", "-c", "65536", file).Output()
+	} else {
+		b, err = os.ReadFile(file)
+	}
 	if err != nil {
 		return false, "no config.php"
 	}

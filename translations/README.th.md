@@ -3,7 +3,7 @@
 <h1 align="center">Mini Panel</h1>
 
 <p align="center">
-แผงควบคุมโฮสติ้งน้ำหนักเบาสำหรับ VPS ขนาดเล็ก เขียนด้วยภาษา Go ไฟล์ไบนารีเดียว ทำงานได้ดีบนเครื่อง 1 vCPU / RAM 1 GB<br>
+แผงควบคุมโฮสติ้งน้ำหนักเบาสำหรับ VPS ขนาดเล็ก เขียนด้วยภาษา Go ไฟล์ไบนารีเดียว ทำงานได้ดีบนเครื่อง 1 vCPU / RAM 256 MiB<br>
 <a href="https://mpanel.biz">mpanel.biz</a> · <a href="https://mpanel.biz/install/">ติดตั้ง</a> · <a href="https://github.com/marixdev/mini-panel/releases">รุ่นที่เผยแพร่</a> · <a href="https://demo.mpanel.biz">เดโม</a> · <a href="https://t.me/minipanelbiz">Telegram</a>
 </p>
 
@@ -19,13 +19,34 @@
 curl -fsSL https://mpanel.biz/install.sh | sh
 ```
 
-ตัวติดตั้งจะตรวจสอบระบบปฏิบัติการ ดาวน์โหลด `mpn` จากรุ่นล่าสุดบน GitHub และเทียบค่า SHA-256 กับไฟล์ `SHA256SUMS` จากนั้นติดตั้ง nginx 1.30.7 พร้อมโมดูล PageSpeed และติดตั้งแผงควบคุมที่พอร์ต 2610 พร้อมใบรับรองแบบ self-signed โมดูล ModSecurity จะถูกติดตั้งก็ต่อเมื่อคุณเปิดใช้ไฟร์วอลล์แอปพลิเคชันเว็บในแท็บ Security ตัวติดตั้ง **ไม่** ติดตั้ง PHP, Node.js หรือฐานข้อมูล คุณจะเลือกติดตั้งภายหลังในหน้า Services ของแผงควบคุม
+ตัวติดตั้งตรวจสอบลายเซ็น minisign ของ SHA256SUMS และ checksum โปรแกรม PHP, Node.js และฐานข้อมูลเป็นตัวเลือก
+
+Nginx 1.30.9 ทุกตระกูล PageSpeed บน Debian/Ubuntu, EL และ Alpine amd64/arm64 ในโปรไฟล์หน่วยความจำเต็ม (ตั้งแต่ 512 MiB ตามสเปก); ModSecurity เป็นตัวเลือก คง SELinux enforcing
 
 เมื่อติดตั้งเสร็จ ให้เปิดลิงก์ตั้งค่าที่ตัวติดตั้งแสดง (`https://<IP>:2610/setup?t=…`) เพื่อสร้างบัญชีผู้ดูแลระบบ ลิงก์นี้มีคีย์ใช้ครั้งเดียว และใช้ได้จนกว่าจะมีบัญชี หากต้องการดูลิงก์อีกครั้ง ใช้คำสั่ง `mpn web setup-link`
 
 ตัวเลือก: `MPN_VERSION=1.0.2` ติดตั้งเวอร์ชันที่กำหนดไว้แน่นอน, `MPN_PANEL_PORT=2610` เปลี่ยนพอร์ตของแผงควบคุม
 
 **ระบบปฏิบัติการ:** Ubuntu 22.04, 24.04, 26.04, Debian 12, 13 และ AlmaLinux, Rocky Linux, CentOS Stream 9, 10 บนสถาปัตยกรรม x86_64 หรือ arm64 (aarch64) ในกลุ่ม RHEL จะเปิด SELinux ไว้ และปิด firewalld (แผงควบคุมจัดการไฟร์วอลล์ด้วย nftables)
+
+
+## การรองรับและข้อจำกัดของ 1.5.0
+
+- RAM ขั้นต่ำ 256 MiB แนะนำ 512 MiB ที่ 256 MiB รองรับเว็บสแตติก reverse proxy PHP และ SQLite CLI ไม่แสดงการจัดการฐานข้อมูล บริการหนัก และแอปเบื้องหลัง 128 MiB ไม่รองรับอย่างเป็นทางการ
+- Alpine Linux 3.25 (amd64/arm64) ใช้ OpenRC และแพ็กเกจ musl โดยกำเนิด HTTPS ของแผงคงที่พอร์ต 2610 การเผยแพร่เว็บ (80/443) เปิดตามค่าเริ่มต้น SSH/SFTP แยกต่างหาก ไม่มี MySQL บน Alpine; MariaDB, PostgreSQL และ Valkey (โปรโตคอล Redis) มีในโปรไฟล์เต็ม
+- แก้ไขการตรวจจับ RAM บน systemd เพื่อไม่ให้ขีดจำกัดของแต่ละโปรเซสซ่อนฟีเจอร์โดยผิดพลาด
+- Nginx 1.30.9 ทุกตระกูล PageSpeed บน Debian/Ubuntu, EL และ Alpine amd64/arm64 ในโปรไฟล์หน่วยความจำเต็ม (ตั้งแต่ 512 MiB ตามสเปก); ModSecurity เป็นตัวเลือก คง SELinux enforcing
+- PHP 5.6, 7.0–7.4, 8.0–8.5 และ Node.js 18/20/22/24/26 รุ่นเก่าสำหรับความเข้ากันได้เท่านั้น ภาพรวมเว็บไซต์ → ส่วนขยาย PHP เปิดปิดต่อเว็บไซต์ได้ เตรียม ionCube เมื่อเข้ากันได้และปิดไว้จนกว่าจะเปิด โมดูลในตัวหรือไม่รองรับสลับไม่ได้
+- SQLite เป็นตัวเลือกไม่ต้องมี daemon ติดตั้งใน Services; โปรไฟล์เต็มจัดการสร้าง ลบ และไฟล์ส่วนตัวนอก web root ในเว็บไซต์ → ฐานข้อมูล แก้ไขแถว/ตาราง นำเข้า/ส่งออก JSON, CSV และ SQL INSERT ค่าคงที่ (100 แถว / 64 KiB ต่อการนำเข้า ส่งออกเป็นหน้า) ไม่รัน SQL ใด ๆ หรือกู้ dump ทั้งหมด ใช้สำรองข้อมูลที่เซ็นไว้สำหรับการกู้คืนเต็ม
+- การตั้งค่าบัญชี: TOTP เฉพาะล็อกอินหรือการกระทำสำคัญที่เลือก แก้ไขภายหลังได้ สิทธิ์ที่มอบหมายไม่คงอยู่เมื่อสร้างเว็บใหม่ การตั้งค่า nginx แบบดิบสำหรับแอดมินส่วนกลางเท่านั้น ตั๋ว DB browser จำกัดขอบเขตและหมดอายุ
+- สำรองข้อมูลรวม snapshot SQLite ที่สอดคล้องกับ WAL การกู้คืนไม่เขียนทับ ID เดิม DNS Agent บน Alpine เป็นบริการ OpenRC แยกต่างหาก DNS authoritative ต้องใช้ TCP และ UDP 53
+
+- Alpine 3.25: หากไม่มี curl ให้รัน `apk add curl` เว็บไซต์เปิดสาธารณะผ่าน IPv4 และ IPv6 (80/443) ตามค่าเริ่มต้น โปรดอนุญาตพอร์ตในไฟร์วอลล์ผู้ให้บริการ พอร์ตแผงควบคุมคงที่ 2610 สำรองข้อมูลก่อนอัปเดต การย้อนกลับไบนารีไม่ใช่การกู้ข้อมูลทั้งหมด Alpine รองรับการถอนการติดตั้ง Mini Panel จากหน้าอัปเดตหรือคำสั่ง `mpn uninstall` พร้อมตัวเลือกสำรองเว็บไซต์ก่อนถอนการติดตั้ง โปรดส่งออกอีเมลและ DNS แยกต่างหากก่อนถอนการติดตั้ง
+- บริการเบื้องหลัง systemd, vHost ดิบ และคำแนะนำ log systemd ใช้กับ Debian/Ubuntu และ EL ไม่ใช่ Alpine ให้ใช้ log เว็บไซต์ที่มีอยู่บน Alpine เฉพาะผู้ดูแลระบบส่วนกลางแก้ไข vHost ดิบได้
+- โปรไฟล์เต็มของ Alpine (512 MiB ขึ้นไปตามค่าที่ระบุ) รองรับตัวจัดการ WordPress และแอป PHP แบบคลิกเดียวบน Nginx หรือ Apache hybrid ด้วย PHP native หรือที่คอมไพล์จากซอร์สตามรุ่นขั้นต่ำ (WordPress ≥7.4; Laravel/Yii ≥8.2; CodeIgniter/CakePHP ≥8.2; phpBB ≥7.2) PHP 8.1/8.2 ใช้โมดูล intl ที่ตรวจสอบแล้วเมื่อจำเป็น แนะนำ 1 GiB สำหรับ Composer PHP เก่าใช้เพื่อความเข้ากันได้เท่านั้น ไม่ข้ามการตรวจสอบความปลอดภัย เปิด SSH/SFTP แยกตามเว็บไซต์
+
+[ionCube](https://github.com/marixdev/mini-panel/blob/main/docs/ioncube-compatibility.md)
+
 
 ## คุณสมบัติ
 
@@ -49,7 +70,7 @@ curl -fsSL https://mpanel.biz/install.sh | sh
 - `mpn root` คือตัวช่วยที่ทำงานด้วยสิทธิ์ root รับการเชื่อมต่อบน Unix socket และรับเฉพาะรายการคำสั่งที่กำหนดไว้ตายตัว ทุกค่าจะถูกตรวจซ้ำก่อนกลายเป็นอาร์กิวเมนต์ของคำสั่ง และไม่มีการใช้ shell
 - รหัสผ่าน กุญแจส่วนตัว และใบรับรอง ส่งผ่านอินพุตมาตรฐาน ไม่ได้อยู่ในอาร์กิวเมนต์ log หรือฐานข้อมูล
 - การเปลี่ยนแปลงทุกอย่างบนเครื่องเป็นแผนที่มีหลายขั้นตอน ค่าเริ่มต้นจะแสดงให้ดูเท่านั้น และจะทำงานจริงเมื่อใช้ `-apply` หาก `nginx -t` หรือขั้นตอนใดล้มเหลว ไฟล์เดิมจะถูกคืนกลับ
-- nginx ถูกล็อกไว้ที่ 1.30.7 บนทุกระบบปฏิบัติการ (ดาวน์โหลดจาก nginx.org และล็อกด้วย `apt-mark hold` หรือ `dnf versionlock`) ดังนั้น `apt upgrade` หรือ `dnf upgrade` จะไม่ทำให้โมดูลที่คอมไพล์สำหรับเวอร์ชันนั้นใช้งานไม่ได้ ([mpn-packages](https://github.com/marixdev/mpn-packages)) ไฟล์ทุกไฟล์ที่ดาวน์โหลดจะถูกเทียบกับค่า SHA-256 ที่เขียนไว้ในซอร์สโค้ด และรุ่นของ Node.js ต้องมีลายเซ็นที่ถูกต้องของผู้เผยแพร่ Node.js ด้วย
+- nginx ถูกล็อกไว้ที่ 1.30.9 บนทุกระบบปฏิบัติการ (ดาวน์โหลดจาก nginx.org และล็อกด้วย `apt-mark hold` หรือ `dnf versionlock`) ดังนั้น `apt upgrade` หรือ `dnf upgrade` จะไม่ทำให้โมดูลที่คอมไพล์สำหรับเวอร์ชันนั้นใช้งานไม่ได้ ([mpn-packages](https://github.com/marixdev/mpn-packages)) ไฟล์ทุกไฟล์ที่ดาวน์โหลดจะถูกเทียบกับค่า SHA-256 ที่เขียนไว้ในซอร์สโค้ด และรุ่นของ Node.js ต้องมีลายเซ็นที่ถูกต้องของผู้เผยแพร่ Node.js ด้วย
 - ข้อมูลของแผงควบคุมเก็บอยู่ใน SQLite ที่ `/var/lib/mpn/mpn.db` โหมด 0600
 
 ## repo ที่เกี่ยวข้อง
@@ -59,7 +80,7 @@ curl -fsSL https://mpanel.biz/install.sh | sh
 | Repo | แผงควบคุมใช้สำหรับ | ฝังค่าไว้ที่ |
 |---|---|---|
 | [marixdev/mpn-mail](https://github.com/marixdev/mpn-mail) | เว็บเมลที่ `/webmail/` (lilmail ที่ปรับแต่งแล้ว) | `internal/mail/webmail.go` |
-| [marixdev/mpn-packages](https://github.com/marixdev/mpn-packages) | โมดูล PageSpeed และ ModSecurity ที่คอมไพล์สำหรับ nginx 1.30.7, PHP 5.6 และ 7.0 ถึง 7.3, และ OWASP CRS สำหรับ AlmaLinux, Rocky Linux, CentOS Stream | `internal/installer/nginx.go`, `internal/installer/el.go` |
+| [marixdev/mpn-packages](https://github.com/marixdev/mpn-packages) | โมดูล PageSpeed และ ModSecurity ที่คอมไพล์สำหรับ nginx 1.30.9, PHP 5.6 และ 7.0 ถึง 7.3, และ OWASP CRS สำหรับ AlmaLinux, Rocky Linux, CentOS Stream | `internal/installer/nginx.go`, `internal/installer/el.go` |
 
 ## คำสั่งในเทอร์มินัล
 
